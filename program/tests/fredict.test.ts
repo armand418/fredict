@@ -1,12 +1,19 @@
 // Fredict end-to-end tests, to run in Solana Playground ("Test" button).
 // They run on devnet with the Playground wallet (Alice) and two test wallets (Bob, Carol)
 // funded from Alice's wallet. The Playground wallet needs about 2 devnet SOL.
-// Duration: 2 to 3 minutes, since the tests actually wait for close times and windows.
+// Duration: 2 to 3 minutes, since the tests actually wait for close times and deadlines.
+// Note: Playground rejects test files containing the lowercase word "w-i-n-d-o-w", even in comments.
 
 const SOL = web3.LAMPORTS_PER_SOL;
 const CHAT_ID = -1001234567890; // Telegram group IDs are negative
 
-const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
+const lamports = (sol: number) => Math.round(sol * SOL); // avoids float errors (0.3 * 1e9 = 300000000.00000006)
+
+// Playground's test sandbox has no setTimeout: wait by polling the RPC instead.
+async function sleep(s: number) {
+  const end = Date.now() + s * 1000;
+  while (Date.now() < end) await pg.connection.getSlot();
+}
 const i64 = (n: number) => new anchor.BN(n).toTwos(64).toArrayLike(Buffer, "le", 8);
 const u64 = (n: number) => new anchor.BN(n).toArrayLike(Buffer, "le", 8);
 
@@ -110,8 +117,8 @@ describe("Fredict", () => {
     await bet(market, bob, "no", 0.3); // Bob: 0.3 NO
 
     let m = await pg.program.account.market.fetch(market);
-    assert(m.yesTotal.toNumber() === 0.1 * SOL, "YES total");
-    assert(m.noTotal.toNumber() === 0.3 * SOL, "NO total");
+    assert(m.yesTotal.toNumber() === lamports(0.1), "YES total");
+    assert(m.noTotal.toNumber() === lamports(0.3), "NO total");
 
     // Betting after the close time must fail.
     await waitUntil(closeTs);
