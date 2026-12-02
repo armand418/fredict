@@ -1,29 +1,29 @@
-// Fredict — marchés prédictifs entre amis, sur Solana (devnet, mises en SOL).
+// Fredict — prediction markets between friends, on Solana (devnet, bets in SOL).
 //
-// Cycle de vie d'un marché :
-//   Open ──(date de fin)──▶ propose ──▶ Proposed ──(délai de contestation écoulé)──▶ finalize ──▶ Resolved
-//                                          │
-//                                          └─ dispute ──▶ Disputed ──(vote des parieurs, fin du vote)──▶ finalize ──▶ Resolved
+// Market lifecycle:
+//   Open ──(close time)──▶ propose ──▶ Proposed ──(dispute window elapsed)──▶ finalize ──▶ Resolved
+//                                         │
+//                                         └─ dispute ──▶ Disputed ──(bettors vote, vote ends)──▶ finalize ──▶ Resolved
 //
-// Les SOL misés sont stockés directement dans le compte `Market` (un PDA appartenant au programme).
-// Le bot ne détient jamais les fonds : seul ce programme peut les déplacer, selon les règles ci-dessous.
+// Staked SOL is held directly in the `Market` account (a PDA owned by this program).
+// The bot never holds funds: only this program can move them, following the rules below.
 
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
 
-// Solana Playground remplace automatiquement cet identifiant au premier build.
+// Solana Playground replaces this ID automatically on the first build.
 declare_id!("11111111111111111111111111111111");
 
 pub const MAX_QUESTION_LEN: usize = 200;
-/// Mise minimale : 0,001 SOL.
+/// Minimum bet: 0.001 SOL.
 pub const MIN_BET: u64 = 1_000_000;
 
 #[program]
 pub mod fredict {
     use super::*;
 
-    /// Crée un marché pour un groupe Telegram (`chat_id`). `market_id` est choisi par le bot
-    /// (compteur par groupe) et sert, avec `chat_id`, à dériver l'adresse du marché.
+    /// Creates a market for a Telegram group (`chat_id`). `market_id` is chosen by the bot
+    /// (per-group counter) and, together with `chat_id`, derives the market address.
     pub fn create_market(
         ctx: Context<CreateMarket>,
         chat_id: i64,
@@ -64,8 +64,8 @@ pub mod fredict {
         Ok(())
     }
 
-    /// Crée la position (vide) d'un parieur sur un marché. Le bot l'envoie dans la même
-    /// transaction que le premier `place_bet` de cet utilisateur.
+    /// Creates a bettor's (empty) position on a market. The bot sends it in the same
+    /// transaction as that user's first `place_bet`.
     pub fn open_position(ctx: Context<OpenPosition>) -> Result<()> {
         let p = &mut ctx.accounts.position;
         p.market = ctx.accounts.market.key();
@@ -77,7 +77,7 @@ pub mod fredict {
         Ok(())
     }
 
-    /// Mise `amount` lamports sur OUI ou NON.
+    /// Bets `amount` lamports on YES or NO.
     pub fn place_bet(ctx: Context<PlaceBet>, side: Outcome, amount: u64) -> Result<()> {
         require!(side != Outcome::Invalid, FredictError::InvalidSide);
         require!(amount >= MIN_BET, FredictError::BetTooSmall);
@@ -115,8 +115,8 @@ pub mod fredict {
         Ok(())
     }
 
-    /// Après la date de fin, n'importe qui (en pratique : l'agent IA du bot, ou le créateur)
-    /// propose un résultat en déposant la caution `bond`.
+    /// After the close time, anyone (in practice: the bot's AI agent, or the creator)
+    /// proposes an outcome by posting the `bond`.
     pub fn propose(ctx: Context<Propose>, outcome: Outcome) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let bond = {
@@ -140,8 +140,8 @@ pub mod fredict {
         Ok(())
     }
 
-    /// Un parieur conteste la proposition pendant le délai de contestation, en déposant
-    /// la même caution. Cela ouvre un vote entre parieurs.
+    /// A bettor disputes the proposal during the dispute window by posting the same bond.
+    /// This opens a vote among bettors.
     pub fn dispute(ctx: Context<Dispute>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let bond = {
@@ -166,8 +166,8 @@ pub mod fredict {
         Ok(())
     }
 
-    /// En cas de litige, chaque parieur vote une fois (une personne = une voix,
-    /// pour qu'une grosse mise ne suffise pas à imposer le résultat).
+    /// During a dispute, each bettor votes once (one person = one vote,
+    /// so a big stake alone cannot force the outcome).
     pub fn vote(ctx: Context<Vote>, outcome: Outcome) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let m = &mut ctx.accounts.market;
@@ -183,8 +183,8 @@ pub mod fredict {
         Ok(())
     }
 
-    /// Clôture le marché une fois le délai de contestation (ou le vote) terminé.
-    /// N'importe qui peut l'appeler (le bot le fait automatiquement).
+    /// Settles the market once the dispute window (or the vote) is over.
+    /// Anyone can call it (the bot does it automatically).
     pub fn finalize(ctx: Context<Finalize>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let m = &mut ctx.accounts.market;
@@ -201,7 +201,7 @@ pub mod fredict {
             MarketState::Disputed => {
                 require!(now >= m.vote_end, FredictError::VoteStillOpen);
                 let result = majority(&m.votes, proposed);
-                // Celui qui avait raison récupère les deux cautions.
+                // Whoever was right takes both bonds.
                 m.bond_winner = if result == proposed { m.proposer } else { m.disputer };
                 m.bond_payout = m.bond.checked_mul(2).ok_or(FredictError::Overflow)?;
                 result
@@ -209,7 +209,7 @@ pub mod fredict {
             _ => return err!(FredictError::WrongState),
         };
 
-        // Si personne n'a misé sur le côté gagnant, on rembourse tout le monde.
+        // If nobody bet on the winning side, everyone is refunded.
         if (outcome == Outcome::Yes && m.yes_total == 0) || (outcome == Outcome::No && m.no_total == 0) {
             outcome = Outcome::Invalid;
         }
@@ -219,8 +219,8 @@ pub mod fredict {
         Ok(())
     }
 
-    /// Le parieur récupère ses gains (ou son remboursement si le marché est invalide).
-    /// Gain = sa mise gagnante × pot total ÷ total du côté gagnant (pari mutuel, sans frais).
+    /// The bettor collects their winnings (or a refund if the market is invalid).
+    /// Payout = winning stake × total pool ÷ winning side total (parimutuel, no fees).
     pub fn claim(ctx: Context<Claim>) -> Result<()> {
         let payout = {
             let m = &ctx.accounts.market;
@@ -247,7 +247,7 @@ pub mod fredict {
         Ok(())
     }
 
-    /// Le gagnant des cautions (proposeur, ou contestataire s'il a eu raison) les récupère.
+    /// The bond winner (the proposer, or the disputer if they were right) collects the bonds.
     pub fn claim_bond(ctx: Context<ClaimBond>) -> Result<()> {
         let payout = {
             let m = &ctx.accounts.market;
@@ -265,9 +265,9 @@ pub mod fredict {
     }
 }
 
-// ───────────────────────────── Fonctions utilitaires ─────────────────────────────
+// ───────────────────────────── Helpers ─────────────────────────────
 
-/// Résultat majoritaire du vote. En cas d'égalité (ou d'absence de vote), la proposition est maintenue.
+/// Majority outcome of the vote. On a tie (or with no votes), the proposal stands.
 fn majority(votes: &[u32; 3], proposed: Outcome) -> Outcome {
     let all = [Outcome::Yes, Outcome::No, Outcome::Invalid];
     let max = *votes.iter().max().unwrap();
@@ -300,7 +300,7 @@ fn deposit_bond<'info>(
     )
 }
 
-/// Débite le compte du marché (possédé par le programme) et crédite le destinataire.
+/// Debits the market account (owned by the program) and credits the recipient.
 fn pay_out(from: &AccountInfo, to: &AccountInfo, amount: u64) -> Result<()> {
     let new_from = from.lamports().checked_sub(amount).ok_or(FredictError::Overflow)?;
     let new_to = to.lamports().checked_add(amount).ok_or(FredictError::Overflow)?;
@@ -309,7 +309,7 @@ fn pay_out(from: &AccountInfo, to: &AccountInfo, amount: u64) -> Result<()> {
     Ok(())
 }
 
-// ───────────────────────────── Comptes ─────────────────────────────
+// ───────────────────────────── Accounts ─────────────────────────────
 
 #[derive(Accounts)]
 #[instruction(chat_id: i64, market_id: u64)]
@@ -422,7 +422,7 @@ pub struct ClaimBond<'info> {
     pub user: Signer<'info>,
 }
 
-// ───────────────────────────── Données ─────────────────────────────
+// ───────────────────────────── Data ─────────────────────────────
 
 #[account]
 #[derive(InitSpace)]
@@ -444,7 +444,7 @@ pub struct Market {
     pub proposal_ts: i64,
     pub disputer: Pubkey,
     pub vote_end: i64,
-    /// Voix pour [OUI, NON, INVALIDE].
+    /// Votes for [YES, NO, INVALID].
     pub votes: [u32; 3],
     pub final_outcome: Option<Outcome>,
     pub bond_winner: Pubkey,
@@ -479,40 +479,40 @@ pub enum Outcome {
 
 #[error_code]
 pub enum FredictError {
-    #[msg("La question est vide")]
+    #[msg("The question is empty")]
     EmptyQuestion,
-    #[msg("La question dépasse 200 caractères")]
+    #[msg("The question is longer than 200 characters")]
     QuestionTooLong,
-    #[msg("La date de fin est déjà passée")]
+    #[msg("The close time is already in the past")]
     CloseInPast,
-    #[msg("Les délais doivent être positifs")]
+    #[msg("Windows must be positive")]
     InvalidWindow,
-    #[msg("On ne peut parier que sur OUI ou NON")]
+    #[msg("You can only bet on YES or NO")]
     InvalidSide,
-    #[msg("Mise trop petite (minimum 0,001 SOL)")]
+    #[msg("Bet too small (minimum 0.001 SOL)")]
     BetTooSmall,
-    #[msg("Action impossible dans l'état actuel du marché")]
+    #[msg("Action not allowed in the market's current state")]
     WrongState,
-    #[msg("Le marché est fermé aux paris")]
+    #[msg("The market is closed for betting")]
     MarketClosed,
-    #[msg("Le marché est encore ouvert")]
+    #[msg("The market is still open")]
     MarketStillOpen,
-    #[msg("Le délai de contestation est terminé")]
+    #[msg("The dispute window is over")]
     DisputeWindowOver,
-    #[msg("Le délai de contestation n'est pas terminé")]
+    #[msg("The dispute window is not over yet")]
     DisputeWindowOpen,
-    #[msg("Seuls les parieurs peuvent contester ou voter")]
+    #[msg("Only bettors can dispute or vote")]
     NotABettor,
-    #[msg("Le vote est terminé")]
+    #[msg("The vote is over")]
     VoteOver,
-    #[msg("Le vote n'est pas terminé")]
+    #[msg("The vote is not over yet")]
     VoteStillOpen,
-    #[msg("Déjà voté")]
+    #[msg("Already voted")]
     AlreadyVoted,
-    #[msg("Déjà réclamé")]
+    #[msg("Already claimed")]
     AlreadyClaimed,
-    #[msg("Ce n'est pas vous qui avez gagné les cautions")]
+    #[msg("You are not the bond winner")]
     NotBondWinner,
-    #[msg("Dépassement de capacité")]
+    #[msg("Arithmetic overflow")]
     Overflow,
 }

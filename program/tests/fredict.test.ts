@@ -1,10 +1,10 @@
-// Tests de bout en bout de Fredict, à lancer dans Solana Playground (bouton "Test").
-// Ils tournent sur devnet, avec le wallet Playground (Alice) et deux wallets de test (Bob, Carol)
-// financés depuis celui d'Alice. Il faut environ 2 SOL de devnet sur le wallet Playground.
-// Durée : 2 à 3 minutes, car on attend réellement les dates de fin et les délais.
+// Fredict end-to-end tests, to run in Solana Playground ("Test" button).
+// They run on devnet with the Playground wallet (Alice) and two test wallets (Bob, Carol)
+// funded from Alice's wallet. The Playground wallet needs about 2 devnet SOL.
+// Duration: 2 to 3 minutes, since the tests actually wait for close times and windows.
 
 const SOL = web3.LAMPORTS_PER_SOL;
-const CHAT_ID = -1001234567890; // les groupes Telegram ont des identifiants négatifs
+const CHAT_ID = -1001234567890; // Telegram group IDs are negative
 
 const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
 const i64 = (n: number) => new anchor.BN(n).toTwos(64).toArrayLike(Buffer, "le", 8);
@@ -22,7 +22,7 @@ const positionPda = (market: web3.PublicKey, user: web3.PublicKey) =>
     pg.program.programId
   )[0];
 
-// Heure de la blockchain (le programme utilise celle-ci, pas l'heure de ton PC).
+// Blockchain time (the program uses this, not your computer's clock).
 async function chainTime(): Promise<number> {
   const slot = await pg.connection.getSlot();
   return (await pg.connection.getBlockTime(slot)) as number;
@@ -45,10 +45,10 @@ async function fund(to: web3.PublicKey, sol: number) {
 
 const balance = (pk: web3.PublicKey) => pg.connection.getBalance(pk);
 
-// Ouvre la position (si besoin) et mise, dans une seule transaction — comme le fera le bot.
+// Opens the position (if needed) and bets, in a single transaction — like the bot will.
 async function bet(
   market: web3.PublicKey,
-  user: web3.Keypair | null, // null = Alice (wallet Playground)
+  user: web3.Keypair | null, // null = Alice (Playground wallet)
   side: "yes" | "no",
   sol: number
 ) {
@@ -90,36 +90,36 @@ async function createMarket(marketId: number, question: string, closeIn: number,
 }
 
 const near = (actual: number, expected: number, label: string) =>
-  assert(Math.abs(actual - expected) < 0.002 * SOL, `${label} : attendu ≈ ${expected / SOL} SOL, obtenu ${actual / SOL} SOL`);
+  assert(Math.abs(actual - expected) < 0.002 * SOL, `${label}: expected ≈ ${expected / SOL} SOL, got ${actual / SOL} SOL`);
 
 describe("Fredict", () => {
   const bob = web3.Keypair.generate();
   const carol = web3.Keypair.generate();
 
-  it("finance Bob et Carol", async function () {
+  it("funds Bob and Carol", async function () {
     this.timeout(60_000);
     await fund(bob.publicKey, 0.5);
     await fund(carol.publicKey, 0.3);
   });
 
-  it("scénario 1 : pas de contestation, OUI gagne", async function () {
+  it("scenario 1: no dispute, YES wins", async function () {
     this.timeout(300_000);
-    const { market, closeTs } = await createMarket(Date.now(), "Lucas valide son semestre ?", 25, 15, 20, 0.05);
+    const { market, closeTs } = await createMarket(Date.now(), "Will Lucas pass his semester?", 25, 15, 20, 0.05);
 
-    await bet(market, null, "yes", 0.1); // Alice : 0,1 OUI
-    await bet(market, bob, "no", 0.3); // Bob : 0,3 NON
+    await bet(market, null, "yes", 0.1); // Alice: 0.1 YES
+    await bet(market, bob, "no", 0.3); // Bob: 0.3 NO
 
     let m = await pg.program.account.market.fetch(market);
-    assert(m.yesTotal.toNumber() === 0.1 * SOL, "total OUI");
-    assert(m.noTotal.toNumber() === 0.3 * SOL, "total NON");
+    assert(m.yesTotal.toNumber() === 0.1 * SOL, "YES total");
+    assert(m.noTotal.toNumber() === 0.3 * SOL, "NO total");
 
-    // Parier après la date de fin doit échouer.
+    // Betting after the close time must fail.
     await waitUntil(closeTs);
     let failed = false;
     try { await bet(market, bob, "no", 0.01); } catch { failed = true; }
-    assert(failed, "un pari après la date de fin aurait dû être refusé");
+    assert(failed, "a bet after the close time should have been rejected");
 
-    // L'agent IA (ici Alice) propose OUI, personne ne conteste.
+    // The AI agent (here Alice) proposes YES, nobody disputes.
     await pg.program.methods.propose({ yes: {} } as any)
       .accounts({ market, proposer: pg.wallet.publicKey, systemProgram: web3.SystemProgram.programId })
       .rpc();
@@ -128,44 +128,44 @@ describe("Fredict", () => {
     await pg.program.methods.finalize().accounts({ market }).rpc();
 
     m = await pg.program.account.market.fetch(market);
-    assert(JSON.stringify(m.finalOutcome) === JSON.stringify({ yes: {} }), "résultat final = OUI");
+    assert(JSON.stringify(m.finalOutcome) === JSON.stringify({ yes: {} }), "final outcome = YES");
 
-    // Alice récupère tout le pot (0,4 SOL) puis sa caution (0,05 SOL).
+    // Alice takes the whole pool (0.4 SOL) plus her bond (0.05 SOL).
     const before = await balance(pg.wallet.publicKey);
     await pg.program.methods.claim()
       .accounts({ market, position: positionPda(market, pg.wallet.publicKey), user: pg.wallet.publicKey })
       .rpc();
     await pg.program.methods.claimBond().accounts({ market, user: pg.wallet.publicKey }).rpc();
-    near((await balance(pg.wallet.publicKey)) - before, 0.45 * SOL, "gain d'Alice");
+    near((await balance(pg.wallet.publicKey)) - before, 0.45 * SOL, "Alice's winnings");
 
-    // Bob a perdu : son claim ne lui rapporte rien.
+    // Bob lost: his claim pays nothing.
     const bobBefore = await balance(bob.publicKey);
     await pg.program.methods.claim()
       .accounts({ market, position: positionPda(market, bob.publicKey), user: bob.publicKey })
       .signers([bob]).rpc();
-    near((await balance(bob.publicKey)) - bobBefore, 0, "gain de Bob");
-    console.log("✅ Scénario 1 OK — marché", market.toBase58());
+    near((await balance(bob.publicKey)) - bobBefore, 0, "Bob's winnings");
+    console.log("✅ Scenario 1 OK — market", market.toBase58());
   });
 
-  it("scénario 2 : proposition fausse, contestation, le vote donne NON", async function () {
+  it("scenario 2: wrong proposal, dispute, the vote says NO", async function () {
     this.timeout(300_000);
-    const { market, closeTs } = await createMarket(Date.now(), "Il neige à Paris samedi ?", 30, 20, 30, 0.02);
+    const { market, closeTs } = await createMarket(Date.now(), "Will it snow in Paris on Saturday?", 30, 20, 30, 0.02);
 
-    await bet(market, null, "yes", 0.1); // Alice OUI
-    await bet(market, bob, "no", 0.1); // Bob NON
-    await bet(market, carol, "no", 0.1); // Carol NON
+    await bet(market, null, "yes", 0.1); // Alice YES
+    await bet(market, bob, "no", 0.1); // Bob NO
+    await bet(market, carol, "no", 0.1); // Carol NO
 
     await waitUntil(closeTs);
-    // Alice propose OUI (à tort)…
+    // Alice proposes YES (wrongly)…
     await pg.program.methods.propose({ yes: {} } as any)
       .accounts({ market, proposer: pg.wallet.publicKey, systemProgram: web3.SystemProgram.programId })
       .rpc();
-    // …Bob conteste en déposant la même caution.
+    // …Bob disputes by posting the same bond.
     await pg.program.methods.dispute()
       .accounts({ market, position: positionPda(market, bob.publicKey), disputer: bob.publicKey, systemProgram: web3.SystemProgram.programId })
       .signers([bob]).rpc();
 
-    // Vote : Alice OUI, Bob NON, Carol NON.
+    // Vote: Alice YES, Bob NO, Carol NO.
     const vote = (user: web3.Keypair | null, side: string) => {
       const pk = user ? user.publicKey : pg.wallet.publicKey;
       return pg.program.methods.vote({ [side]: {} } as any)
@@ -176,37 +176,37 @@ describe("Fredict", () => {
     await vote(bob, "no");
     await vote(carol, "no");
 
-    // Voter deux fois doit échouer.
+    // Voting twice must fail.
     let failed = false;
     try { await vote(carol, "no"); } catch { failed = true; }
-    assert(failed, "un double vote aurait dû être refusé");
+    assert(failed, "a double vote should have been rejected");
 
     let m = await pg.program.account.market.fetch(market);
     await waitUntil(m.voteEnd.toNumber());
     await pg.program.methods.finalize().accounts({ market }).rpc();
 
     m = await pg.program.account.market.fetch(market);
-    assert(JSON.stringify(m.finalOutcome) === JSON.stringify({ no: {} }), "résultat final = NON");
-    assert(m.bondWinner.equals(bob.publicKey), "Bob gagne les cautions");
+    assert(JSON.stringify(m.finalOutcome) === JSON.stringify({ no: {} }), "final outcome = NO");
+    assert(m.bondWinner.equals(bob.publicKey), "Bob wins the bonds");
 
-    // Bob : 0,15 de gains + 0,04 de cautions. Carol : 0,15.
+    // Bob: 0.15 winnings + 0.04 bonds. Carol: 0.15.
     const bobBefore = await balance(bob.publicKey);
     await pg.program.methods.claim()
       .accounts({ market, position: positionPda(market, bob.publicKey), user: bob.publicKey })
       .signers([bob]).rpc();
     await pg.program.methods.claimBond().accounts({ market, user: bob.publicKey }).signers([bob]).rpc();
-    near((await balance(bob.publicKey)) - bobBefore, 0.19 * SOL, "gain de Bob");
+    near((await balance(bob.publicKey)) - bobBefore, 0.19 * SOL, "Bob's winnings");
 
     const carolBefore = await balance(carol.publicKey);
     await pg.program.methods.claim()
       .accounts({ market, position: positionPda(market, carol.publicKey), user: carol.publicKey })
       .signers([carol]).rpc();
-    near((await balance(carol.publicKey)) - carolBefore, 0.15 * SOL, "gain de Carol");
+    near((await balance(carol.publicKey)) - carolBefore, 0.15 * SOL, "Carol's winnings");
 
-    // Alice ne peut pas réclamer les cautions.
+    // Alice cannot claim the bonds.
     failed = false;
     try { await pg.program.methods.claimBond().accounts({ market, user: pg.wallet.publicKey }).rpc(); } catch { failed = true; }
-    assert(failed, "Alice n'aurait pas dû pouvoir réclamer les cautions");
-    console.log("✅ Scénario 2 OK — marché", market.toBase58());
+    assert(failed, "Alice should not have been able to claim the bonds");
+    console.log("✅ Scenario 2 OK — market", market.toBase58());
   });
 });
