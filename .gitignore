@@ -5,3 +5,5 @@ node_modules/
 id.json
 .anchor/
 .DS_Store
+bot/data/
+bot/.env

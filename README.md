@@ -15,7 +15,36 @@ fredict/
   program/
     src/lib.rs              ← the Solana program (Anchor)
     tests/fredict.test.ts   ← end-to-end test (2 scenarios)
+  bot/                      ← the Telegram bot (TypeScript, grammY)
 ```
+
+## Run the Telegram bot
+
+Requirements: Node.js 20.6+.
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token.
+   In BotFather, `/setjoingroups` → Enable, so the bot can be added to groups.
+2. ```bash
+   cd bot
+   npm install
+   cp .env.example .env      # then paste BOT_TOKEN in .env
+   npm run treasury          # creates the treasury wallet and prints its address
+   ```
+3. Send ~5 devnet SOL to the treasury address with https://faucet.solana.com
+   (it gives 0.3 SOL to each new player and pays for `finalize`).
+4. `npm start`, add the bot to a Telegram group, and type `/new Will it rain tomorrow? | 10m`.
+
+`npm run smoke` checks the bot's Solana client end to end on devnet (no Telegram needed).
+
+### How the bot works
+
+- **Wallets**: the bot creates one devnet wallet per Telegram user and signs for them, so
+  betting is one tap (like Jupiter's Telegram bot). Bets still go into the Fredict program's
+  escrow, not to the bot. Keys are stored in `bot/data/store.json`: devnet only, never real funds.
+- **Lifecycle**: when betting closes, the bot asks the market creator for the outcome
+  (with a bond). Bettors get a *Dispute* button; a dispute opens a vote (one person = one vote).
+  When the window or the vote ends, the bot finalizes the market and claims for everyone,
+  then posts the payouts in the group.
 
 ## Deploy with Solana Playground
 
