@@ -9,10 +9,14 @@
     "dev": "tsx watch --env-file=.env src/index.ts",
     "typecheck": "tsc --noEmit",
     "treasury": "tsx --env-file-if-exists=.env src/scripts/treasury.ts",
-    "smoke": "tsx --env-file-if-exists=.env src/scripts/smoke.ts"
+    "smoke": "tsx --env-file-if-exists=.env src/scripts/smoke.ts",
+    "oracle": "tsx --env-file-if-exists=.env src/scripts/oracle.ts"
   },
-  "engines": { "node": ">=20.6" },
+  "engines": {
+    "node": ">=20.6"
+  },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@solana/web3.js": "1.99.0",
     "bs58": "6.0.0",
     "grammy": "1.48.0"

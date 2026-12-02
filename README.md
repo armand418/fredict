@@ -43,7 +43,14 @@ Requirements: Node.js 20.6+.
 - **Wallets**: the bot creates one devnet wallet per Telegram user and signs for them, so
   betting is one tap (like Jupiter's Telegram bot). Bets still go into the Fredict program's
   escrow, not to the bot. Keys are stored in `bot/data/store.json`: devnet only, never real funds.
-- **Lifecycle**: when betting closes, the bot asks the market creator for the outcome
+- **AI oracle** 🔮: when betting closes, Claude (`claude-opus-5-5`, with web search) looks up
+  what happened and the bot proposes that outcome on-chain from the treasury, with its bond,
+  its reasoning and its sources. The AI is never the final judge: its proposal goes through the
+  same dispute window as a human one, so a wrong call can be overturned by the group's vote
+  (and the AI loses its bond). If the question is private ("Will Tom be late tonight?") or the
+  AI is not confident enough (`AI_MIN_CONFIDENCE`, default 0.8), it hands over to the creator.
+  Set `ANTHROPIC_API_KEY` in `bot/.env` to turn it on; `npm run oracle -- "question"` tests it alone.
+- **Lifecycle**: otherwise the bot asks the market creator for the outcome
   (with a bond). Bettors get a *Dispute* button; a dispute opens a vote (one person = one vote).
   When the window or the vote ends, the bot finalizes the market and claims for everyone,
   then posts the payouts in the group.

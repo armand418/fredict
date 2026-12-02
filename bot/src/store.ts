@@ -18,6 +18,8 @@ export interface MarketRecord {
   closedNotified?: boolean;
   proposalAnnounced?: boolean;
   disputeAnnounced?: boolean;
+  /** Set when the AI oracle proposed the outcome. */
+  oracleProposed?: boolean;
   settled?: boolean;
 }
 

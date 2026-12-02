@@ -1,0 +1,18 @@
+// Ask the AI oracle about a question without touching the chain.
+// Usage: npm run oracle -- "Did Bitcoin close above $100k on Dec 1 2026?"
+import { resolveWithAI } from "../oracle.js";
+
+const question = process.argv.slice(2).join(" ").trim();
+if (!question) {
+  console.error('Usage: npm run oracle -- "your question"');
+  process.exit(1);
+}
+if (!process.env.ANTHROPIC_API_KEY) {
+  console.error("Set ANTHROPIC_API_KEY in bot/.env first.");
+  process.exit(1);
+}
+
+const started = Date.now();
+const verdict = await resolveWithAI(question, Math.floor(Date.now() / 1000));
+console.log(JSON.stringify(verdict, null, 2));
+console.log(`(${((Date.now() - started) / 1000).toFixed(1)}s)`);

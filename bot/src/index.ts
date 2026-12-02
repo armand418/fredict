@@ -64,7 +64,7 @@ const HELP = [
   "Add me to a group, then:",
   "• <code>/new Will Lucas pass his semester? | 2h</code> — create a market (duration: 30m, 2h, 3d…; default 24h)",
   "• Tap the YES / NO buttons to bet devnet SOL",
-  "• When betting closes, the creator proposes the outcome; any bettor can dispute it, and then bettors vote (one person = one vote)",
+  "• When betting closes, the AI oracle 🔮 searches the web and proposes the outcome (or the creator does, for private questions); any bettor can dispute it, and then bettors vote (one person = one vote)",
   "• Winners are paid automatically",
   "",
   "/markets — open markets in this group",

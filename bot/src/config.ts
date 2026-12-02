@@ -26,6 +26,11 @@ export const config = {
   /** How often the scheduler checks markets, in seconds. */
   tickSeconds: num("TICK_SECONDS", 15),
   explorerCluster: process.env.EXPLORER_CLUSTER || "devnet",
+  /** Let Claude propose outcomes when betting closes (needs ANTHROPIC_API_KEY). */
+  aiOracle: process.env.AI_ORACLE !== "false",
+  aiModel: process.env.AI_MODEL || "claude-opus-5-5",
+  /** Below this confidence the oracle hands the decision back to the market creator. */
+  aiMinConfidence: num("AI_MIN_CONFIDENCE", 0.8),
 };
 
 export const LAMPORTS_PER_SOL = 1_000_000_000;

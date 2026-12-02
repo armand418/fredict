@@ -1,12 +1,13 @@
 // Background loop that moves markets through their lifecycle:
-// close → ask the creator for the outcome → finalize after the dispute window / vote → pay everyone.
+// close → the AI oracle (or the creator) proposes the outcome → finalize after the dispute window / vote → pay everyone.
 import type { Bot } from "grammy";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { config } from "./config.js";
 import { FredictClient, payoutOf, type Market } from "./chain.js";
 import { db, save, userByPublicKey } from "./store.js";
 import { walletOf } from "./wallets.js";
-import { OUTCOME_LABEL, esc, mention, proposeKeyboard, sol } from "./format.js";
+import { OUTCOME_LABEL, disputeKeyboard, duration, esc, mention, proposeKeyboard, sol } from "./format.js";
+import { oracleEnabled, resolveWithAI, type Verdict } from "./oracle.js";
 
 interface Deps {
   bot: Bot;
@@ -52,11 +53,22 @@ async function step({ bot, client, treasury, refreshCard }: Deps, address: Publi
       await bot.api.sendMessage(rec.chatId, `🔒 “${esc(m.question)}” closed with no bets.`, { parse_mode: "HTML" });
       return;
     }
+    let header = `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.`;
+    if (oracleEnabled()) {
+      const verdict = await askOracle(bot, rec.chatId, m);
+      if (verdict && verdict.outcome !== "unknown" && verdict.confidence >= config.aiMinConfidence) {
+        await oraclePropose({ bot, client, treasury, refreshCard }, m, verdict);
+        return;
+      }
+      header = verdict
+        ? `🔮 The oracle can't settle this one${verdict.reasoning ? `: <i>${esc(verdict.reasoning)}</i>` : "."}`
+        : "🔮 The oracle is unavailable right now.";
+    }
     const creator = db.users[rec.creatorUserId];
     await bot.api.sendMessage(
       rec.chatId,
       [
-        `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.`,
+        header,
         `${creator ? mention(rec.creatorUserId, creator.name) : "Creator"}, what happened? (you post a ${sol(m.bond)} bond, returned if nobody proves you wrong)`,
       ].join("\n"),
       { parse_mode: "HTML", reply_markup: proposeKeyboard(m) },
@@ -69,6 +81,41 @@ async function step({ bot, client, treasury, refreshCard }: Deps, address: Publi
   if (disputeOver || voteOver || m.state === "resolved") {
     await settle({ bot, client, treasury, refreshCard }, m);
   }
+}
+
+async function askOracle(bot: Bot, chatId: number, m: Market): Promise<Verdict | null> {
+  await bot.api.sendMessage(chatId, `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.\n🔮 Consulting the oracle…`, { parse_mode: "HTML" });
+  await bot.api.sendChatAction(chatId, "typing").catch(() => {});
+  try {
+    const verdict = await resolveWithAI(m.question, m.closeTs);
+    console.log(`oracle ${m.address.toBase58()}: ${verdict.outcome} (${verdict.confidence})`);
+    return verdict;
+  } catch (e) {
+    console.error("oracle:", e);
+    return null;
+  }
+}
+
+/** The treasury posts the oracle's outcome on-chain, with its bond, and opens the dispute window. */
+async function oraclePropose({ bot, client, treasury, refreshCard }: Deps, m: Market, v: Verdict) {
+  const rec = db.markets[m.address.toBase58()];
+  const outcome = v.outcome as Exclude<Verdict["outcome"], "unknown">;
+  await client.propose(treasury, m.address, outcome);
+  rec.proposalAnnounced = true;
+  rec.oracleProposed = true;
+  save();
+  const sources = v.sources.map((url, i) => `<a href="${esc(url)}">[${i + 1}]</a>`).join(" ");
+  const fresh = (await client.getMarket(m.address)) ?? m;
+  await bot.api.sendMessage(
+    rec.chatId,
+    [
+      `🔮 <b>The oracle has spoken:</b> “${esc(m.question)}” → ${OUTCOME_LABEL[outcome]}`,
+      `<i>${esc(v.reasoning)}</i>${sources ? `\nSources: ${sources}` : ""}`,
+      `Think the oracle is wrong? Any bettor can dispute within ${duration(fresh.disputeWindow)} by posting a ${sol(fresh.bond)} bond. Then the group votes, and the group has the last word.`,
+    ].join("\n"),
+    { parse_mode: "HTML", reply_markup: disputeKeyboard(fresh), link_preview_options: { is_disabled: true } },
+  );
+  await refreshCard(m.address, fresh);
 }
 
 /** Finalizes the market on-chain, claims for every bettor (the bot holds their devnet keys) and posts the results. */
@@ -110,7 +157,7 @@ async function settle({ bot, client, treasury, refreshCard }: Deps, market: Mark
 
   const outcome = OUTCOME_LABEL[m.finalOutcome!];
   const how = m.disputer.equals(PublicKey.default)
-    ? "Nobody disputed the proposal."
+    ? rec.oracleProposed ? "Nobody disputed the oracle." : "Nobody disputed the proposal."
     : `After a dispute, bettors voted YES ${m.votes[0]} / NO ${m.votes[1]} / INVALID ${m.votes[2]}.`;
   await bot.api.sendMessage(
     rec.chatId,
