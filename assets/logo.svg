@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B1035"/>
+      <stop offset="1" stop-color="#0B1A2A"/>
+    </linearGradient>
+    <linearGradient id="ball" x1="0.15" y1="0.1" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#B57CFF"/>
+      <stop offset="0.55" stop-color="#7B5CFF"/>
+      <stop offset="1" stop-color="#19E3B1"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.45" r="0.5">
+      <stop offset="0" stop-color="#8F6BFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#8F6BFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F2C94C"/>
+      <stop offset="1" stop-color="#C9891E"/>
+    </linearGradient>
+    <clipPath id="ballClip"><circle cx="256" cy="226" r="132"/></clipPath>
+  </defs>
+
+  <!-- Background (Telegram crops to a circle, so everything important stays centered) -->
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="256" cy="236" r="210" fill="url(#glow)"/>
+
+  <!-- Crystal ball -->
+  <circle cx="256" cy="226" r="132" fill="url(#ball)"/>
+  <g clip-path="url(#ballClip)">
+    <!-- Rising prediction line -->
+    <polyline points="150,290 200,250 236,268 282,206 318,222 366,160"
+              fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="366" cy="160" r="14" fill="#FFFFFF"/>
+    <!-- Glass highlight -->
+    <ellipse cx="206" cy="160" rx="52" ry="30" fill="#FFFFFF" opacity="0.28" transform="rotate(-30 206 160)"/>
+  </g>
+  <circle cx="256" cy="226" r="132" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="5"/>
+
+  <!-- Stand -->
+  <path d="M176 352 Q256 380 336 352 L356 398 Q256 424 156 398 Z" fill="url(#base)"/>
+  <ellipse cx="256" cy="400" rx="100" ry="14" fill="#A86E12" opacity="0.6"/>
+
+  <!-- Sparkles -->
+  <path d="M120 120 l8 22 l22 8 l-22 8 l-8 22 l-8 -22 l-22 -8 l22 -8 z" fill="#19E3B1"/>
+  <path d="M398 300 l6 15 l15 6 l-15 6 l-6 15 l-6 -15 l-15 -6 l15 -6 z" fill="#B57CFF"/>
+</svg>
