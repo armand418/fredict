@@ -9,6 +9,7 @@ import {
   CODE_OUTCOME, OUTCOME_LABEL, cardKeyboard, cardText, disputeKeyboard, duration, esc, explorer,
   mention, parseDuration, sol, voteKeyboard,
 } from "./format.js";
+import { oracleEnabled, oracleName } from "./oracle.js";
 import { startScheduler } from "./scheduler.js";
 
 if (!config.botToken) {
@@ -237,6 +238,7 @@ async function main() {
   console.log(`Fredict bot @${me.username} on ${config.rpcUrl.replace(/api-key=[^&]+/, "api-key=***")}`);
   console.log(`Program ${config.programId.toBase58()}`);
   console.log(`Treasury ${treasury.publicKey.toBase58()} — ${sol(treasuryBalance)}`);
+  console.log(`Oracle: ${oracleEnabled() ? oracleName() : "off (market creators resolve)"}`);
   if (treasuryBalance < toLamports(1)) console.warn("⚠️  Treasury is low: send it devnet SOL from https://faucet.solana.com");
 
   await bot.api.setMyCommands([
