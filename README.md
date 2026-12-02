@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo-512.png" alt="Fredict" width="160"></p>
+
 # Fredict — predict with your friends
 
 Private prediction markets for Telegram groups, on Solana (devnet, bets in test SOL).
