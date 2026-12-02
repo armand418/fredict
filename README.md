@@ -5,6 +5,9 @@ The group creates its own questions, everyone bets YES or NO, and the outcome is
 (by the AI or the creator) and can then be disputed: in case of a dispute, the bettors vote.
 Funds stay in the Solana program, never in the bot.
 
+**Devnet program:** [`5VLbXee1gYpiN8QFrUVwB74873hnwLAxh4omagZSXafE`](https://explorer.solana.com/address/5VLbXee1gYpiN8QFrUVwB74873hnwLAxh4omagZSXafE?cluster=devnet)
+— end-to-end tests passing on devnet (3/3).
+
 ## Structure
 
 ```
@@ -16,18 +19,18 @@ fredict/
 
 ## Deploy with Solana Playground
 
-1. Open https://beta.solpg.io and create an **Anchor (Rust)** project named `fredict`.
-2. Replace the content of `src/lib.rs` with `program/src/lib.rs`.
+1. Open https://beta.solpg.io/github/https://github.com/armand418/fredict/tree/main/program
+   and click **Import** (this loads both `src/lib.rs` and the tests).
 3. **Wallet**: click "Not connected" at the bottom left → create the Playground wallet.
    Check at the bottom that the network is **devnet**.
-4. **Test SOL**: you need about **5 SOL** (deployment uses 2 to 3, the tests about 1).
-   - In the Playground terminal: `solana airdrop 2` (repeat it, it is rate-limited), or
-   - on https://faucet.solana.com with the Playground wallet address.
-5. **Build & Deploy** tab → **Build**, then **Deploy**.
-   Playground fills in the program ID (`declare_id!`) automatically.
-6. **Tests**: in the file explorer, replace the file in the `tests/` folder with
-   `program/tests/fredict.test.ts`, then click **Test** (or type `test` in the terminal).
-   Both scenarios take 2 to 3 minutes: they actually wait for the close times.
+4. **Test SOL**: get about **5 SOL** on https://faucet.solana.com with the Playground wallet
+   address (the `solana airdrop` command is disabled on devnet). Deployment needs ~2-3 SOL
+   temporarily, each test run uses ~1 SOL.
+5. **Build**, then **Deploy**. Playground fills in the program ID (`declare_id!`) automatically.
+   On the public devnet RPC, deployment can take ~10 minutes because of rate limits.
+6. **Test** (next to "Client"). Both scenarios take 2 to 3 minutes: they actually wait for
+   the close times. Playground's test sandbox has no `setTimeout` and rejects the word
+   "w-i-n-d-o-w", and the public RPC can return stale data, so the tests poll and retry.
 
 ## How the program works
 
