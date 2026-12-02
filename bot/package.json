@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
+    "@google/genai": "^3.6.1",
     "@solana/web3.js": "1.99.0",
     "bs58": "6.0.0",
     "grammy": "1.48.0"

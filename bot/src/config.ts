@@ -26,9 +26,15 @@ export const config = {
   /** How often the scheduler checks markets, in seconds. */
   tickSeconds: num("TICK_SECONDS", 15),
   explorerCluster: process.env.EXPLORER_CLUSTER || "devnet",
-  /** Let Claude propose outcomes when betting closes (needs ANTHROPIC_API_KEY). */
+  /** Let an AI propose outcomes when betting closes (needs GEMINI_API_KEY or ANTHROPIC_API_KEY). */
   aiOracle: process.env.AI_ORACLE !== "false",
-  aiModel: process.env.AI_MODEL || "claude-opus-5-5",
+  /** "gemini" (free tier) or "claude". Defaults to whichever key is set, Gemini first. */
+  aiProvider: (process.env.AI_PROVIDER || (process.env.GEMINI_API_KEY ? "gemini" : process.env.ANTHROPIC_API_KEY ? "claude" : "")) as
+    | "gemini"
+    | "claude"
+    | "",
+  /** Model override; defaults to gemini-2.5-flash or claude-opus-5-5. */
+  aiModel: process.env.AI_MODEL || "",
   /** Below this confidence the oracle hands the decision back to the market creator. */
   aiMinConfidence: num("AI_MIN_CONFIDENCE", 0.8),
 };
