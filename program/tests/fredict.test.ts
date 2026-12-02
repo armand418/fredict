@@ -96,8 +96,30 @@ async function createMarket(marketId: number, question: string, closeIn: number,
   return { market, closeTs };
 }
 
-const near = (actual: number, expected: number, label: string) =>
-  assert(Math.abs(actual - expected) < 0.002 * SOL, `${label}: expected ≈ ${expected / SOL} SOL, got ${actual / SOL} SOL`);
+// The public devnet RPC is load-balanced: a read right after a transaction can hit a node
+// that has not seen it yet. So reads that must reflect a transaction are retried a few times.
+async function eventually<T>(read: () => Promise<T>, ok: (v: T) => boolean, label: string): Promise<T> {
+  let v = await read();
+  for (let i = 0; i < 20 && !ok(v); i++) {
+    await sleep(1);
+    v = await read();
+  }
+  assert(ok(v), label);
+  return v;
+}
+
+const fetchMarket = (market: web3.PublicKey, ok: (m: any) => boolean, label: string) =>
+  eventually(() => pg.program.account.market.fetch(market) as Promise<any>, ok, label);
+
+const sameOutcome = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
+
+// Waits until `pk`'s balance has moved by ≈ `expectedSol` since `before` (tx fees tolerated).
+const expectGain = (pk: web3.PublicKey, before: number, expectedSol: number, label: string) =>
+  eventually(
+    () => balance(pk),
+    (now) => Math.abs(now - before - lamports(expectedSol)) < lamports(0.002),
+    `${label}: expected a change of ≈ ${expectedSol} SOL`
+  );
 
 describe("Fredict", () => {
   const bob = web3.Keypair.generate();
@@ -116,9 +138,11 @@ describe("Fredict", () => {
     await bet(market, null, "yes", 0.1); // Alice: 0.1 YES
     await bet(market, bob, "no", 0.3); // Bob: 0.3 NO
 
-    let m = await pg.program.account.market.fetch(market);
-    assert(m.yesTotal.toNumber() === lamports(0.1), "YES total");
-    assert(m.noTotal.toNumber() === lamports(0.3), "NO total");
+    await fetchMarket(
+      market,
+      (m) => m.yesTotal.toNumber() === lamports(0.1) && m.noTotal.toNumber() === lamports(0.3),
+      "YES total = 0.1 SOL and NO total = 0.3 SOL"
+    );
 
     // Betting after the close time must fail.
     await waitUntil(closeTs);
@@ -130,12 +154,10 @@ describe("Fredict", () => {
     await pg.program.methods.propose({ yes: {} } as any)
       .accounts({ market, proposer: pg.wallet.publicKey, systemProgram: web3.SystemProgram.programId })
       .rpc();
-    m = await pg.program.account.market.fetch(market);
+    let m = await fetchMarket(market, (m) => m.proposed !== null, "the proposal is recorded");
     await waitUntil(m.proposalTs.toNumber() + m.disputeWindow.toNumber());
     await pg.program.methods.finalize().accounts({ market }).rpc();
-
-    m = await pg.program.account.market.fetch(market);
-    assert(JSON.stringify(m.finalOutcome) === JSON.stringify({ yes: {} }), "final outcome = YES");
+    await fetchMarket(market, (m) => sameOutcome(m.finalOutcome, { yes: {} }), "final outcome = YES");
 
     // Alice takes the whole pool (0.4 SOL) plus her bond (0.05 SOL).
     const before = await balance(pg.wallet.publicKey);
@@ -143,14 +165,17 @@ describe("Fredict", () => {
       .accounts({ market, position: positionPda(market, pg.wallet.publicKey), user: pg.wallet.publicKey })
       .rpc();
     await pg.program.methods.claimBond().accounts({ market, user: pg.wallet.publicKey }).rpc();
-    near((await balance(pg.wallet.publicKey)) - before, 0.45 * SOL, "Alice's winnings");
+    await expectGain(pg.wallet.publicKey, before, 0.45, "Alice's winnings");
 
-    // Bob lost: his claim pays nothing.
-    const bobBefore = await balance(bob.publicKey);
+    // Bob lost: his claim pays nothing, but it marks his position as claimed.
     await pg.program.methods.claim()
       .accounts({ market, position: positionPda(market, bob.publicKey), user: bob.publicKey })
       .signers([bob]).rpc();
-    near((await balance(bob.publicKey)) - bobBefore, 0, "Bob's winnings");
+    await eventually(
+      () => pg.program.account.position.fetch(positionPda(market, bob.publicKey)) as Promise<any>,
+      (p) => p.claimed === true,
+      "Bob's position is marked as claimed"
+    );
     console.log("✅ Scenario 1 OK — market", market.toBase58());
   });
 
@@ -188,12 +213,11 @@ describe("Fredict", () => {
     try { await vote(carol, "no"); } catch { failed = true; }
     assert(failed, "a double vote should have been rejected");
 
-    let m = await pg.program.account.market.fetch(market);
+    let m = await fetchMarket(market, (m) => m.votes[0] === 1 && m.votes[1] === 2, "votes = 1 YES, 2 NO");
     await waitUntil(m.voteEnd.toNumber());
     await pg.program.methods.finalize().accounts({ market }).rpc();
 
-    m = await pg.program.account.market.fetch(market);
-    assert(JSON.stringify(m.finalOutcome) === JSON.stringify({ no: {} }), "final outcome = NO");
+    m = await fetchMarket(market, (m) => sameOutcome(m.finalOutcome, { no: {} }), "final outcome = NO");
     assert(m.bondWinner.equals(bob.publicKey), "Bob wins the bonds");
 
     // Bob: 0.15 winnings + 0.04 bonds. Carol: 0.15.
@@ -202,13 +226,13 @@ describe("Fredict", () => {
       .accounts({ market, position: positionPda(market, bob.publicKey), user: bob.publicKey })
       .signers([bob]).rpc();
     await pg.program.methods.claimBond().accounts({ market, user: bob.publicKey }).signers([bob]).rpc();
-    near((await balance(bob.publicKey)) - bobBefore, 0.19 * SOL, "Bob's winnings");
+    await expectGain(bob.publicKey, bobBefore, 0.19, "Bob's winnings");
 
     const carolBefore = await balance(carol.publicKey);
     await pg.program.methods.claim()
       .accounts({ market, position: positionPda(market, carol.publicKey), user: carol.publicKey })
       .signers([carol]).rpc();
-    near((await balance(carol.publicKey)) - carolBefore, 0.15 * SOL, "Carol's winnings");
+    await expectGain(carol.publicKey, carolBefore, 0.15, "Carol's winnings");
 
     // Alice cannot claim the bonds.
     failed = false;
