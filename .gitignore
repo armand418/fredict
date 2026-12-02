@@ -1,0 +1,7 @@
+target/
+node_modules/
+.env
+*.keypair.json
+id.json
+.anchor/
+.DS_Store
