@@ -8,5 +8,5 @@ import { loadTreasury } from "../wallets.js";
 const treasury = loadTreasury();
 const balance = await new Connection(config.rpcUrl, "confirmed").getBalance(treasury.publicKey);
 console.log(`Treasury: ${treasury.publicKey.toBase58()}`);
-console.log(`Balance:  ${sol(balance)} (${config.rpcUrl})`);
+console.log(`Balance:  ${sol(balance)} (${config.rpcUrl.replace(/api-key=[^&]+/, "api-key=***")})`);
 if (balance < 1e9) console.log("Send it devnet SOL from https://faucet.solana.com (5 SOL recommended).");

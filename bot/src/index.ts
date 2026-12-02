@@ -234,7 +234,7 @@ bot.catch((err) => console.error("bot error:", err.error));
 async function main() {
   const me = await bot.api.getMe();
   const treasuryBalance = await connection.getBalance(treasury.publicKey, "confirmed");
-  console.log(`Fredict bot @${me.username} on ${config.rpcUrl}`);
+  console.log(`Fredict bot @${me.username} on ${config.rpcUrl.replace(/api-key=[^&]+/, "api-key=***")}`);
   console.log(`Program ${config.programId.toBase58()}`);
   console.log(`Treasury ${treasury.publicKey.toBase58()} — ${sol(treasuryBalance)}`);
   if (treasuryBalance < toLamports(1)) console.warn("⚠️  Treasury is low: send it devnet SOL from https://faucet.solana.com");
