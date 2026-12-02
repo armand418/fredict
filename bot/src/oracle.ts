@@ -2,11 +2,12 @@
 // Its proposal goes through the same on-chain dispute window as a human one, so the
 // group always has the last word.
 //
-// Two providers: Gemini (free tier, Google Search grounding) and Claude (paid, web search).
+// Two providers: Google's free tier (Gemma reading Google News) and Claude (paid, web search).
 import Anthropic from "@anthropic-ai/sdk";
 import { GoogleGenAI } from "@google/genai";
 import type { Outcome } from "./chain.js";
 import { config } from "./config.js";
+import { gatherNews } from "./news.js";
 
 export interface Verdict {
   /** "unknown" means the oracle could not verify it (private event, not happened yet, no reliable source). */
@@ -28,49 +29,94 @@ Rules:
 
 export const oracleEnabled = () => config.aiOracle && config.aiProvider !== "";
 
-export const oracleName = () => (config.aiProvider === "claude" ? "Claude" : "Gemini");
+export const oracleName = () => (config.aiProvider === "claude" ? "Claude" : "Gemma + Google News");
 
 export function resolveWithAI(question: string, closeTs: number): Promise<Verdict> {
-  const prompt = `Market question: "${question}"
+  const header = `Market question: "${question}"
 Betting closed at: ${new Date(closeTs * 1000).toISOString()}
-Current time: ${new Date().toISOString()}
-
-Resolve this market.`;
-  return config.aiProvider === "claude" ? resolveWithClaude(prompt) : resolveWithGemini(prompt);
+Current time: ${new Date().toISOString()}`;
+  return config.aiProvider === "claude"
+    ? resolveWithClaude(`${header}\n\nResolve this market.`)
+    : resolveWithGemma(question, header);
 }
 
-// ───────────── Gemini (free tier) ─────────────
+// ───────────── Gemma + Google News (free) ─────────────
+// Search grounding isn't on Google's free tier, so the bot does the research itself:
+// the model writes search queries, the bot reads Google News, the model judges the articles.
 
-let gemini: GoogleGenAI | null = null;
+let google: GoogleGenAI | null = null;
 
-async function resolveWithGemini(prompt: string): Promise<Verdict> {
-  gemini ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-  // Google Search grounding can't be combined with a JSON response schema, so the model
-  // is asked to end with a JSON object that we parse ourselves.
-  const response = await gemini.models.generateContent({
-    model: config.aiModel || "gemini-2.5-flash",
-    contents: prompt,
-    config: {
-      systemInstruction: `${RULES}
-
-Search first, then finish your answer with ONLY this JSON object, nothing after it:
-{"outcome": "yes" | "no" | "invalid" | "unknown", "confidence": <probability between 0 and 1 that your outcome is correct>, "reasoning": "<one or two sentences>"}`,
-      tools: [{ googleSearch: {} }],
-    },
-  });
-
-  const text = response.text ?? "";
-  const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch {
-    throw new Error(`The oracle returned no JSON verdict: ${text.slice(0, 200)}`);
+async function askGoogle(prompt: string): Promise<string> {
+  google ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await google.models.generateContent({ model: config.aiModel || "gemma-4-31b-it", contents: prompt });
+      return r.text ?? "";
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      // Free-tier models are often busy: keep retrying on 429/503 for about two minutes.
+      if (attempt >= 7 || (status !== 429 && status !== 503)) throw e;
+      await new Promise((r) => setTimeout(r, 4000 * (attempt + 1)));
+    }
   }
-  const sources = (response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [])
-    .map((c) => c.web?.uri)
+}
+
+function parseJson<T>(text: string): T {
+  const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
+  try {
+    return JSON.parse(json) as T;
+  } catch {
+    throw new Error(`The oracle returned no JSON: ${text.slice(0, 200)}`);
+  }
+}
+
+async function resolveWithGemma(question: string, header: string): Promise<Verdict> {
+  // 1. Search queries.
+  let queries = [question];
+  try {
+    const { queries: q } = parseJson<{ queries: string[] }>(
+      await askGoogle(`${header}
+
+Write up to 3 short Google News search queries (keywords, no quotes) that would find articles settling this question.
+Reply with ONLY this JSON: {"queries": ["...", "..."]}`),
+    );
+    if (Array.isArray(q) && q.length) queries = q.filter((s) => typeof s === "string" && s.trim()).slice(0, 3);
+  } catch (e) {
+    console.warn("oracle queries:", (e as Error).message);
+  }
+
+  // 2. News.
+  const articles = (await gatherNews(queries)).slice(0, 20);
+  if (articles.length === 0) {
+    return { outcome: "unknown", confidence: 0, reasoning: "I found no news coverage about this.", sources: [] };
+  }
+  const evidence = articles
+    .map((a, i) => {
+      const date = a.published ? a.published.toISOString().slice(0, 16).replace("T", " ") + " UTC" : "unknown date";
+      return `[${i + 1}] ${a.title} (${a.source}, ${date})${a.snippet ? `\n    ${a.snippet}` : ""}`;
+    })
+    .join("\n");
+
+  // 3. Verdict.
+  const verdict = parseJson<Partial<Verdict> & { articles?: number[] }>(
+    await askGoogle(`${RULES}
+
+You cannot browse: the only evidence you have is the list of news headlines below, found by searching Google News.
+Base your answer only on these articles, not on your own memory. Headlines can be speculative ("could", "expected to"):
+only count facts reported as having happened. If the articles don't clearly settle it, answer "unknown".
+
+${header}
+
+Articles:
+${evidence}
+
+Reply with ONLY this JSON:
+{"outcome": "yes" | "no" | "invalid" | "unknown", "confidence": <probability between 0 and 1 that your outcome is correct>, "reasoning": "<one or two sentences citing the key fact>", "articles": [<numbers of the articles you relied on, up to 3>]}`),
+  );
+  const sources = (Array.isArray(verdict.articles) ? verdict.articles : [])
+    .map((n) => articles[Number(n) - 1]?.url)
     .filter((u): u is string => Boolean(u));
-  return toVerdict({ ...(parsed as object), sources });
+  return toVerdict({ ...verdict, sources });
 }
 
 // ───────────── Claude (paid) ─────────────

@@ -42,7 +42,7 @@ async function step({ bot, client, treasury, refreshCard }: Deps, address: Publi
   const m = await client.getMarket(address);
   if (!m) return;
 
-  // 1. Betting just closed: ask the creator what happened.
+  // 1. Betting just closed: the oracle (or the creator) proposes the outcome.
   if (m.state === "open" && m.closeTs <= now() && !rec.closedNotified) {
     rec.closedNotified = true;
     save();
@@ -53,26 +53,8 @@ async function step({ bot, client, treasury, refreshCard }: Deps, address: Publi
       await bot.api.sendMessage(rec.chatId, `🔒 “${esc(m.question)}” closed with no bets.`, { parse_mode: "HTML" });
       return;
     }
-    let header = `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.`;
-    if (oracleEnabled()) {
-      const verdict = await askOracle(bot, rec.chatId, m);
-      if (verdict && verdict.outcome !== "unknown" && verdict.confidence >= config.aiMinConfidence) {
-        await oraclePropose({ bot, client, treasury, refreshCard }, m, verdict);
-        return;
-      }
-      header = verdict
-        ? `🔮 The oracle can't settle this one${verdict.reasoning ? `: <i>${esc(verdict.reasoning)}</i>` : "."}`
-        : "🔮 The oracle is unavailable right now.";
-    }
-    const creator = db.users[rec.creatorUserId];
-    await bot.api.sendMessage(
-      rec.chatId,
-      [
-        header,
-        `${creator ? mention(rec.creatorUserId, creator.name) : "Creator"}, what happened? (you post a ${sol(m.bond)} bond, returned if nobody proves you wrong)`,
-      ].join("\n"),
-      { parse_mode: "HTML", reply_markup: proposeKeyboard(m) },
-    );
+    // The oracle can take a few minutes on the free tier: run it without blocking the other markets.
+    void proposeOutcome({ bot, client, treasury, refreshCard }, m).catch((e) => console.error(`propose ${address.toBase58()}:`, e));
     return;
   }
 
@@ -83,8 +65,39 @@ async function step({ bot, client, treasury, refreshCard }: Deps, address: Publi
   }
 }
 
+/** After the close: the oracle proposes the outcome, or the creator is asked to. */
+async function proposeOutcome(deps: Deps, m: Market) {
+  const rec = db.markets[m.address.toBase58()];
+  let header = `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.`;
+  if (oracleEnabled()) {
+    const verdict = await askOracle(deps.bot, rec.chatId, m);
+    if (verdict && verdict.outcome !== "unknown" && verdict.confidence >= config.aiMinConfidence) {
+      try {
+        await oraclePropose(deps, m, verdict);
+        return;
+      } catch (e) {
+        console.error("oracle propose:", e);
+      }
+    }
+    header = verdict && verdict.outcome === "unknown"
+      ? `🔮 The oracle can't settle this one${verdict.reasoning ? `: <i>${esc(verdict.reasoning)}</i>` : "."}`
+      : verdict && verdict.confidence < config.aiMinConfidence
+        ? "🔮 The oracle isn't sure enough to call this one."
+        : "🔮 The oracle is unavailable right now.";
+  }
+  const creator = db.users[rec.creatorUserId];
+  await deps.bot.api.sendMessage(
+    rec.chatId,
+    [
+      header,
+      `${creator ? mention(rec.creatorUserId, creator.name) : "Creator"}, what happened? (you post a ${sol(m.bond)} bond, returned if nobody proves you wrong)`,
+    ].join("\n"),
+    { parse_mode: "HTML", reply_markup: proposeKeyboard(m) },
+  );
+}
+
 async function askOracle(bot: Bot, chatId: number, m: Market): Promise<Verdict | null> {
-  await bot.api.sendMessage(chatId, `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.\n🔮 Consulting the oracle…`, { parse_mode: "HTML" });
+  await bot.api.sendMessage(chatId, `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.\n🔮 Consulting the oracle… (this can take a minute or two)`, { parse_mode: "HTML" });
   await bot.api.sendChatAction(chatId, "typing").catch(() => {});
   try {
     const verdict = await resolveWithAI(m.question, m.closeTs);

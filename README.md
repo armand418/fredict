@@ -43,14 +43,21 @@ Requirements: Node.js 20.6+.
 - **Wallets**: the bot creates one devnet wallet per Telegram user and signs for them, so
   betting is one tap (like Jupiter's Telegram bot). Bets still go into the Fredict program's
   escrow, not to the bot. Keys are stored in `bot/data/store.json`: devnet only, never real funds.
-- **AI oracle** 🔮: when betting closes, an AI with web search looks up what happened
-  (Gemini 2.5 Flash with Google Search on the free tier, or Claude Opus 5.5 if you prefer) and the bot proposes that outcome on-chain from the treasury, with its bond,
+- **AI oracle** 🔮: when betting closes, an AI looks up what happened and the bot proposes
+  that outcome on-chain from the treasury, with its bond,
   its reasoning and its sources. The AI is never the final judge: its proposal goes through the
   same dispute window as a human one, so a wrong call can be overturned by the group's vote
   (and the AI loses its bond). If the question is private ("Will Tom be late tonight?") or the
   AI is not confident enough (`AI_MIN_CONFIDENCE`, default 0.8), it hands over to the creator.
-  Set a free `GEMINI_API_KEY` ([AI Studio](https://aistudio.google.com/apikey)) or an
-  `ANTHROPIC_API_KEY` in `bot/.env` to turn it on; `npm run oracle -- "question"` tests it alone.
+  - **Free mode** (`GEMINI_API_KEY` from [AI Studio](https://aistudio.google.com/apikey)):
+    web search isn't part of Google's free tier, so the bot does the research itself. Gemma 4
+    writes search queries, the bot reads the matching headlines from Google News' public RSS
+    feed, and Gemma judges only those articles, citing them. It answers "unknown" rather than
+    guess. Free-tier models are slow and often busy, so a resolution can take 1-3 minutes.
+  - **Paid mode** (`ANTHROPIC_API_KEY`, used when no Gemini key is set): Claude Opus 5.5 with
+    its own web search, more accurate on niche questions.
+
+  `npm run oracle -- "question"` tests the oracle alone, without touching the chain.
 - **Lifecycle**: otherwise the bot asks the market creator for the outcome
   (with a bond). Bettors get a *Dispute* button; a dispute opens a vote (one person = one vote).
   When the window or the vote ends, the bot finalizes the market and claims for everyone,
