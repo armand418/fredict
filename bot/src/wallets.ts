@@ -48,7 +48,7 @@ const TOP_UP_COOLDOWN_MS = 60 * 60 * 1000;
  */
 export async function ensureFunded(connection: Connection, treasury: Keypair, userId: number): Promise<number> {
   const u = db.users[userId];
-  if (!u) return 0;
+  if (!u || u.withdrewAt) return 0;
   const balance = BigInt(await connection.getBalance(new PublicKey(u.publicKey), "confirmed"));
   if (balance >= MIN_BALANCE) return 0;
   if (u.fundedAt && Date.now() - u.fundedAt < TOP_UP_COOLDOWN_MS) return 0;
@@ -62,4 +62,22 @@ export async function ensureFunded(connection: Connection, treasury: Keypair, us
   u.fundedAt = Date.now();
   save();
   return config.welcomeSol;
+}
+
+const TRANSFER_FEE = 5000n; // lamports, one signature
+
+/**
+ * Sends SOL from a user's bot wallet to an address of their choice (e.g. Phantom on devnet).
+ * `amount` in lamports; omit it to send everything. Returns the amount sent and the signature.
+ */
+export async function withdraw(connection: Connection, from: Keypair, to: PublicKey, amount?: bigint) {
+  const balance = BigInt(await connection.getBalance(from.publicKey, "confirmed"));
+  const max = balance - TRANSFER_FEE;
+  if (max <= 0n) throw new Error("Your wallet is empty");
+  const lamports = amount ?? max;
+  if (lamports <= 0n) throw new Error("The amount must be positive");
+  if (lamports > max) throw new Error("Not enough SOL in your wallet for that amount (plus the network fee)");
+  const tx = new Transaction().add(SystemProgram.transfer({ fromPubkey: from.publicKey, toPubkey: to, lamports }));
+  const signature = await sendAndConfirmTransaction(connection, tx, [from], { commitment: "confirmed" });
+  return { lamports, signature };
 }

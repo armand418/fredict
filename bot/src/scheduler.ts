@@ -6,7 +6,7 @@ import { config } from "./config.js";
 import { FredictClient, payoutOf, type Market } from "./chain.js";
 import { db, save, userByPublicKey } from "./store.js";
 import { walletOf } from "./wallets.js";
-import { OUTCOME_LABEL, disputeKeyboard, duration, esc, mention, proposeKeyboard, sol } from "./format.js";
+import { OUTCOME_LABEL, disputeKeyboard, duration, esc, mention, odds, proposeKeyboard, sol } from "./format.js";
 import { oracleEnabled, resolveWithAI, type Verdict } from "./oracle.js";
 
 interface Deps {
@@ -41,6 +41,25 @@ async function step({ bot, client, treasury, refreshCard }: Deps, address: Publi
   const rec = db.markets[address.toBase58()];
   const m = await client.getMarket(address);
   if (!m) return;
+
+  // 0. Closing soon: nudge the group (10 min before, or a quarter of the market's life if shorter).
+  if (m.state === "open" && !rec.reminded && rec.createdAt) {
+    const life = m.closeTs - rec.createdAt;
+    const left = m.closeTs - now();
+    if (life >= 5 * 60 && left > 0 && left <= Math.min(600, life / 4)) {
+      rec.reminded = true;
+      save();
+      const o = odds(m);
+      await bot.api.sendMessage(
+        rec.chatId,
+        [
+          `⏳ <b>${duration(left)} left</b> to bet on “${esc(m.question)}”`,
+          o ? `Crowd says YES ${o.yes}% · NO ${o.no}% · pool ${sol(m.yesTotal + m.noTotal)}. Think they're wrong?` : "No bets yet. Be the first!",
+        ].join("\n"),
+        { parse_mode: "HTML", reply_parameters: rec.cardMessageId ? { message_id: rec.cardMessageId, allow_sending_without_reply: true } : undefined },
+      );
+    }
+  }
 
   // 1. Betting just closed: the oracle (or the creator) proposes the outcome.
   if (m.state === "open" && m.closeTs <= now() && !rec.closedNotified) {

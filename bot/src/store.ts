@@ -9,12 +9,19 @@ export interface UserRecord {
   secretKey: string; // base58
   publicKey: string;
   fundedAt?: number; // ms timestamp of the last treasury top-up
+  /** Set once the user withdraws to their own wallet: no more free top-ups after that. */
+  withdrewAt?: number;
 }
 
 export interface MarketRecord {
   chatId: number;
   cardMessageId?: number;
   creatorUserId: number;
+  /** Unix seconds; used to time the "closing soon" reminder. */
+  createdAt?: number;
+  reminded?: boolean;
+  /** A clearer wording proposed by the AI, until the creator uses it or someone bets. */
+  suggestion?: string;
   closedNotified?: boolean;
   proposalAnnounced?: boolean;
   disputeAnnounced?: boolean;

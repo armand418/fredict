@@ -40,13 +40,56 @@ Current time: ${new Date().toISOString()}`;
     : resolveWithGemma(question, header);
 }
 
+const humanDate = (ts: number) =>
+  new Date(ts * 1000).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC", timeZoneName: "short" });
+
+export interface Review {
+  /** True when the question can be settled unambiguously at the close time. */
+  clear: boolean;
+  issue: string;
+  /** A clearer rewording (max 200 bytes), or "" when the question is fine. */
+  suggestion: string;
+}
+
+/**
+ * Checks a new market's question before it goes on-chain: vague questions ("Will BTC pump?")
+ * end up disputed or invalid, so the bot offers a clearer wording instead.
+ */
+export async function reviewQuestion(question: string, closeTs: number): Promise<Review> {
+  const prompt = `You review questions for Fredict, a bot where friends in a Telegram group bet YES/NO on a question.
+After betting closes, someone must decide YES or NO. Decide if this question can be settled without argument.
+
+Question: "${question}"
+Betting closes at: ${humanDate(closeTs)}
+Current time: ${humanDate(Date.now() / 1000)}
+
+A question is NOT clear when it lacks a threshold ("will BTC pump?": by how much?), a source or date
+when one matters ("will it rain?": where, which day?), or depends on taste ("will the movie be good?").
+Private questions about people in the group ("Will Tom be late tonight?") are fine: the group will settle them.
+Do not nitpick a question that friends would obviously agree on.
+
+If it is not clear, suggest a rewording in the same language, at most 150 characters, that keeps the bettor's intent
+and adds what is missing (if a date is needed, use the close date written like "Dec 31, 2026", without seconds or weekday).
+
+Reply with ONLY this JSON: {"clear": true | false, "issue": "<short reason, empty if clear>", "suggestion": "<rewording, empty if clear>"}`;
+  const text = config.aiProvider === "claude" ? await askClaude(prompt) : await askGoogle(prompt);
+  const r = parseJson<Partial<Review>>(text);
+  const suggestion = typeof r.suggestion === "string" ? r.suggestion.trim() : "";
+  const fits = suggestion && Buffer.byteLength(suggestion, "utf8") <= 200 && suggestion !== question;
+  return {
+    clear: r.clear !== false || !fits,
+    issue: typeof r.issue === "string" ? r.issue.trim() : "",
+    suggestion: fits ? suggestion : "",
+  };
+}
+
 // ───────────── Gemma + Google News (free) ─────────────
 // Search grounding isn't on Google's free tier, so the bot does the research itself:
 // the model writes search queries, the bot reads Google News, the model judges the articles.
 
 let google: GoogleGenAI | null = null;
 
-async function askGoogle(prompt: string): Promise<string> {
+async function askGoogle(prompt: string, retries = 7): Promise<string> {
   google ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   for (let attempt = 0; ; attempt++) {
     try {
@@ -54,8 +97,8 @@ async function askGoogle(prompt: string): Promise<string> {
       return r.text ?? "";
     } catch (e) {
       const status = (e as { status?: number }).status;
-      // Free-tier models are often busy: keep retrying on 429/503 for about two minutes.
-      if (attempt >= 7 || (status !== 429 && status !== 503)) throw e;
+      // Free-tier models are often busy: by default keep retrying on 429/503 for about two minutes.
+      if (attempt >= retries || (status !== 429 && status !== 503)) throw e;
       await new Promise((r) => setTimeout(r, 4000 * (attempt + 1)));
     }
   }
@@ -122,6 +165,19 @@ Reply with ONLY this JSON:
 // ───────────── Claude (paid) ─────────────
 
 let claude: Anthropic | null = null;
+
+/** One plain Claude call, for quick tasks such as reviewing a question. */
+async function askClaude(prompt: string): Promise<string> {
+  claude ??= new Anthropic();
+  const response = await claude.messages.create({
+    model: config.aiModel || "claude-opus-5-5",
+    max_tokens: 4000,
+    output_config: { effort: "low" },
+    messages: [{ role: "user", content: prompt }],
+  });
+  if (response.stop_reason === "refusal") throw new Error("Claude declined to review this question");
+  return response.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+}
 
 const SUBMIT_TOOL: Anthropic.Beta.BetaTool = {
   name: "submit_resolution",

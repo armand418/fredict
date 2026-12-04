@@ -1,15 +1,16 @@
 // Fredict Telegram bot — private prediction markets for groups, on Solana devnet.
-import { Bot, GrammyError, type Context } from "grammy";
+import { Bot, GrammyError, InlineKeyboard, type Context } from "grammy";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { config, toLamports } from "./config.js";
 import { FredictClient, programErrorMessage, type Market } from "./chain.js";
 import { db, nextMarketId, save } from "./store.js";
-import { ensureFunded, getWallet, loadTreasury } from "./wallets.js";
+import { ensureFunded, getWallet, loadTreasury, withdraw } from "./wallets.js";
 import {
   CODE_OUTCOME, OUTCOME_LABEL, cardKeyboard, cardText, disputeKeyboard, duration, esc, explorer,
   mention, parseDuration, sol, voteKeyboard,
 } from "./format.js";
-import { oracleEnabled, oracleName } from "./oracle.js";
+import { oracleEnabled, oracleName, reviewQuestion } from "./oracle.js";
+import { leaderboard } from "./stats.js";
 import { startScheduler } from "./scheduler.js";
 
 if (!config.botToken) {
@@ -69,7 +70,9 @@ const HELP = [
   "• Winners are paid automatically",
   "",
   "/markets — open markets in this group",
+  "/leaderboard — who predicts best in this group",
   "/wallet — your devnet wallet",
+  "/withdraw — send your SOL to your own wallet (Phantom on devnet)",
   "",
   "Funds are held by the Fredict program on Solana devnet, never by the bot. Test SOL only, no real money.",
 ].join("\n");
@@ -90,6 +93,7 @@ bot.command("wallet", async (ctx) => {
       `👛 <b>${esc(displayName(ctx))}</b>'s devnet wallet`,
       `<a href="${explorer(kp.publicKey.toBase58())}">${kp.publicKey.toBase58()}</a>`,
       `Balance: <b>${sol(balance)}</b>${funded ? ` (🎁 +${funded} SOL just now)` : ""}`,
+      "Cash out to your own wallet with /withdraw",
     ].join("\n"),
     { parse_mode: "HTML", link_preview_options: { is_disabled: true } },
   );
@@ -106,26 +110,155 @@ bot.command("new", async (ctx) => {
   if (Buffer.byteLength(questionPart, "utf8") > MAX_QUESTION_BYTES) return ctx.reply("The question is too long (200 characters max).");
 
   const status = await ctx.reply("⏳ Creating the market on Solana…");
+  const market = await createMarket(ctx, status.message_id, questionPart, seconds);
+  // The AI checks the wording in the background (free models can take a minute): vague questions
+  // end up disputed or invalid, so it offers a clearer one while nobody has bet yet.
+  if (market && oracleEnabled()) {
+    void suggestClearerQuestion(market, questionPart).catch((e) => console.warn("review:", (e as Error).message));
+  }
+});
+
+/** Creates the market on-chain, then turns the status message into the market card. */
+async function createMarket(ctx: Context, statusMessageId: number, question: string, seconds: number): Promise<PublicKey | null> {
+  const chatId = ctx.chat!.id;
   try {
     const { kp } = await walletFor(ctx);
-    const marketId = nextMarketId(ctx.chat.id);
-    const closeTs = Math.floor(Date.now() / 1000) + seconds;
+    const marketId = nextMarketId(chatId);
+    const createdAt = Math.floor(Date.now() / 1000);
     const { market } = await client.createMarket(kp, {
-      chatId: ctx.chat.id,
+      chatId,
       marketId,
-      question: questionPart,
-      closeTs,
+      question,
+      closeTs: createdAt + seconds,
       disputeWindow: config.disputeWindow,
       voteWindow: config.voteWindow,
       bond: toLamports(config.bondSol),
     });
-    db.markets[market.toBase58()] = { chatId: ctx.chat.id, cardMessageId: status.message_id, creatorUserId: ctx.from!.id };
+    db.markets[market.toBase58()] = { chatId, cardMessageId: statusMessageId, creatorUserId: ctx.from!.id, createdAt };
     save();
     const m = await client.getMarket(market);
     if (m) await refreshCard(market, m);
+    return market;
   } catch (e) {
     console.error("create market:", e);
-    await ctx.api.editMessageText(ctx.chat.id, status.message_id, `❌ Could not create the market: ${esc(programErrorMessage(e))}`, { parse_mode: "HTML" });
+    await ctx.api.editMessageText(chatId, statusMessageId, `❌ Could not create the market: ${esc(programErrorMessage(e))}`, { parse_mode: "HTML" });
+    return null;
+  }
+}
+
+async function suggestClearerQuestion(market: PublicKey, question: string) {
+  const rec = db.markets[market.toBase58()];
+  const m = await client.getMarket(market);
+  if (!rec || !m) return;
+  const review = await reviewQuestion(question, m.closeTs);
+  if (review.clear || !review.suggestion) return;
+  // Too late if someone bet while the AI was thinking.
+  const now = await client.getMarket(market);
+  if (!now || now.yesTotal + now.noTotal > 0n || now.closeTs <= Date.now() / 1000 || rec.settled) return;
+  rec.suggestion = review.suggestion;
+  save();
+  const creator = db.users[rec.creatorUserId];
+  await bot.api.sendMessage(
+    rec.chatId,
+    [
+      `🤔 ${creator ? mention(rec.creatorUserId, creator.name) : "Heads-up"}: this question might be hard to settle${review.issue ? ` (${esc(review.issue)})` : ""}.`,
+      `Clearer: “<b>${esc(review.suggestion)}</b>”`,
+      "You can swap it in as long as nobody has bet.",
+    ].join("\n"),
+    {
+      parse_mode: "HTML",
+      reply_parameters: rec.cardMessageId ? { message_id: rec.cardMessageId, allow_sending_without_reply: true } : undefined,
+      reply_markup: new InlineKeyboard().text("✨ Use the clearer question", `n:${market.toBase58()}`),
+    },
+  );
+}
+
+// Swap in the AI's clearer wording: n:<market>. Markets can't be edited on-chain, so this opens a
+// new one with the same closing time and retires the old card (it has no bets, so nothing is locked).
+bot.callbackQuery(/^n:(\w+)$/, (ctx) =>
+  withMarket(ctx, ctx.match[1], async (old) => {
+    const rec = db.markets[old.toBase58()];
+    if (!rec?.suggestion) throw new Error("No suggestion for this market");
+    if (rec.creatorUserId !== ctx.from.id) throw new Error("Only the market creator can change the question");
+    const m = await client.getMarket(old);
+    if (!m || m.state !== "open" || m.closeTs <= Date.now() / 1000) throw new Error("This market is already closed");
+    if (m.yesTotal + m.noTotal > 0n) throw new Error("People already bet on this market, so its question stays");
+    const question = rec.suggestion;
+    rec.suggestion = undefined;
+    rec.settled = true; // the scheduler stops following the old market
+    save();
+    await ctx.editMessageReplyMarkup().catch(() => {});
+    if (rec.cardMessageId) {
+      await bot.api.editMessageText(rec.chatId, rec.cardMessageId, `♻️ <s>${esc(m.question)}</s>\nReplaced by a clearer question below.`, { parse_mode: "HTML" }).catch(() => {});
+    }
+    const status = await ctx.reply("⏳ Creating the clearer market on Solana…");
+    await createMarket(ctx, status.message_id, question, m.closeTs - Math.floor(Date.now() / 1000));
+    return "Question updated";
+  }));
+
+bot.command("leaderboard", async (ctx) => {
+  if (ctx.chat.type === "private") return ctx.reply("Use /leaderboard in a group: it ranks the group's bettors.");
+  const { players, markets } = await leaderboard(client, ctx.chat.id);
+  if (!players.length) return ctx.reply("No resolved markets here yet. Create one with /new");
+  const medals = ["🥇", "🥈", "🥉"];
+  const lines = players.slice(0, 10).map((p, i) => {
+    const who = p.userId ? mention(p.userId, p.name) : esc(p.name);
+    const sign = p.profit >= 0n ? "+" : "−";
+    const abs = p.profit >= 0n ? p.profit : -p.profit;
+    return `${medals[i] ?? `${i + 1}.`} ${who} <b>${sign}${sol(abs)}</b> · ${p.won}/${p.played} won`;
+  });
+  const best = players.filter((p) => p.played >= 2).sort((a, b) => b.won / b.played - a.won / a.played)[0];
+  await ctx.reply(
+    [
+      `🏆 <b>Leaderboard</b> · ${markets} resolved market${markets === 1 ? "" : "s"}`,
+      "",
+      ...lines,
+      ...(best ? ["", `🔮 Sharpest: ${best.userId ? mention(best.userId, best.name) : esc(best.name)} (${Math.round((100 * best.won) / best.played)}% right)`] : []),
+    ].join("\n"),
+    { parse_mode: "HTML" },
+  );
+});
+
+bot.command("withdraw", async (ctx) => {
+  const [address, amountText] = ctx.match.trim().split(/\s+/).filter(Boolean);
+  if (!address) {
+    return ctx.reply(
+      [
+        "Send your SOL to your own wallet (e.g. Phantom, switched to <b>devnet</b>):",
+        "<code>/withdraw YOUR_ADDRESS</code> — everything",
+        "<code>/withdraw YOUR_ADDRESS 0.1</code> — 0.1 SOL",
+        "",
+        "Note: after a withdrawal you no longer get free top-ups from the bot.",
+      ].join("\n"),
+      { parse_mode: "HTML" },
+    );
+  }
+  let to: PublicKey;
+  try {
+    to = new PublicKey(address);
+    if (!PublicKey.isOnCurve(to.toBytes())) throw new Error();
+  } catch {
+    return ctx.reply("That is not a valid Solana wallet address.");
+  }
+  let amount: bigint | undefined;
+  if (amountText && amountText.toLowerCase() !== "all") {
+    const n = Number(amountText.replace(",", "."));
+    if (!Number.isFinite(n) || n <= 0) return ctx.reply("The amount must be a number of SOL, like 0.1, or 'all'.");
+    amount = toLamports(n);
+  }
+  const user = db.users[ctx.from!.id];
+  if (!user) return ctx.reply("You don't have a wallet yet: bet on a market or send /wallet first.");
+  const kp = getWallet(ctx.from!.id, displayName(ctx));
+  try {
+    const { lamports, signature } = await withdraw(connection, kp, to, amount);
+    user.withdrewAt = Date.now();
+    save();
+    await ctx.reply(
+      `✅ Sent <b>${sol(lamports)}</b> to <code>${to.toBase58()}</code> · <a href="https://explorer.solana.com/tx/${signature}?cluster=${config.explorerCluster}">transaction</a>`,
+      { parse_mode: "HTML", link_preview_options: { is_disabled: true } },
+    );
+  } catch (e) {
+    await ctx.reply(`❌ ${esc((e as Error).message)}`, { parse_mode: "HTML" });
   }
 });
 
@@ -244,7 +377,9 @@ async function main() {
   await bot.api.setMyCommands([
     { command: "new", description: "Create a market: /new question | 2h" },
     { command: "markets", description: "Open markets in this group" },
+    { command: "leaderboard", description: "Who predicts best in this group" },
     { command: "wallet", description: "Your devnet wallet" },
+    { command: "withdraw", description: "Send your SOL to your own wallet" },
     { command: "help", description: "How Fredict works" },
   ]);
 

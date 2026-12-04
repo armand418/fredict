@@ -62,6 +62,17 @@ Requirements: Node.js 20.6+.
   (with a bond). Bettors get a *Dispute* button; a dispute opens a vote (one person = one vote).
   When the window or the vote ends, the bot finalizes the market and claims for everyone,
   then posts the payouts in the group.
+- **Odds on every card**: each market card shows the crowd's implied probability (share of the
+  pool on each side) and what 1 SOL pays back on each side (×pool / side), updated on every bet.
+- **Clearer questions**: right after `/new`, the AI checks the wording. If the question is vague
+  ("Will BTC pump?"), it suggests a settleable one ("Will BTC rise at least 5% by Dec 31, 2026?")
+  that the creator can swap in with one tap while nobody has bet yet.
+- **Closing reminder**: 10 minutes before betting closes (or a quarter of the market's life for
+  short markets), the bot posts the current odds to pull in last-minute bets.
+- **`/leaderboard`**: ranks the group's bettors by profit over resolved markets, with win rates.
+- **`/withdraw <address> [amount]`**: sends a player's SOL from their bot wallet to their own
+  wallet (e.g. Phantom on devnet), so the bot never has the last word on anyone's funds.
+  Free top-ups stop after a withdrawal, so the treasury can't be farmed.
 
 ## Deploy with Solana Playground
 

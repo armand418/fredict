@@ -36,13 +36,33 @@ export function parseDuration(text: string): number | null {
   return matched.replace(/\s/g, "") === text.replace(/\s/g, "") && total > 0 ? total : null;
 }
 
-const bar = (yes: bigint, no: bigint) => {
-  const total = yes + no;
-  if (total === 0n) return "░░░░░░░░░░ no bets yet";
-  const pct = Number((yes * 100n) / total);
+/** Share of the pool on each side, in percent (rounded, summing to 100). */
+export function odds(m: Pick<Market, "yesTotal" | "noTotal">) {
+  const total = m.yesTotal + m.noTotal;
+  if (total === 0n) return null;
+  const yes = Number((m.yesTotal * 1000n) / total) / 10;
+  return { yes: Math.round(yes), no: 100 - Math.round(yes) };
+}
+
+/** What 1 SOL on a side pays back if it wins (parimutuel: pool / side total), e.g. "×2.35". */
+const multiplier = (side: bigint, pool: bigint) =>
+  side === 0n ? "—" : `×${(Number(pool) / Number(side)).toFixed(2)}`;
+
+const bar = (pct: number) => {
   const filled = Math.round(pct / 10);
-  return `${"▓".repeat(filled)}${"░".repeat(10 - filled)} YES ${pct}%`;
+  return `${"▓".repeat(filled)}${"░".repeat(10 - filled)}`;
 };
+
+/** Two-line probability view: implied odds from the bets, and the payout multiplier of each side. */
+export function oddsLines(m: Pick<Market, "yesTotal" | "noTotal">): string[] {
+  const o = odds(m);
+  if (!o) return ["░░░░░░░░░░ no bets yet: be the first!"];
+  const pool = m.yesTotal + m.noTotal;
+  return [
+    `✅ YES ${bar(o.yes)} <b>${o.yes}%</b> · pays ${multiplier(m.yesTotal, pool)}`,
+    `❌ NO  ${bar(o.no)} <b>${o.no}%</b> · pays ${multiplier(m.noTotal, pool)}`,
+  ];
+}
 
 export const explorer = (address: string) =>
   `https://explorer.solana.com/address/${address}?cluster=${config.explorerCluster}`;
@@ -53,9 +73,8 @@ export function cardText(m: Market, bettors: number): string {
   const lines = [
     `📊 <b>${esc(m.question)}</b>`,
     "",
-    `YES <b>${sol(m.yesTotal)}</b> · NO <b>${sol(m.noTotal)}</b> · pool ${sol(m.yesTotal + m.noTotal)}`,
-    bar(m.yesTotal, m.noTotal),
-    `👥 ${bettors} bettor${bettors === 1 ? "" : "s"}`,
+    ...oddsLines(m),
+    `💰 Pool <b>${sol(m.yesTotal + m.noTotal)}</b> (YES ${sol(m.yesTotal)} · NO ${sol(m.noTotal)}) · 👥 ${bettors} bettor${bettors === 1 ? "" : "s"}`,
   ];
   switch (m.state) {
     case "open":
