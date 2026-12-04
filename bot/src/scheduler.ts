@@ -7,7 +7,7 @@ import { FredictClient, payoutOf, type Market } from "./chain.js";
 import { db, save, userByPublicKey } from "./store.js";
 import { walletOf } from "./wallets.js";
 import { OUTCOME_LABEL, disputeKeyboard, duration, esc, mention, odds, proposeKeyboard, sol } from "./format.js";
-import { oracleEnabled, resolveWithAI, type Verdict } from "./oracle.js";
+import { judgeEvidenceWithAI, oracleEnabled, resolveWithAI, type EvidenceItem, type Verdict } from "./oracle.js";
 
 interface Deps {
   bot: Bot;
@@ -77,6 +77,14 @@ async function step({ bot, client, treasury, refreshCard }: Deps, address: Publi
     return;
   }
 
+  // 2. Evidence window over: the oracle judges the proof the group sent.
+  if (m.state === "open" && rec.evidenceUntil && !rec.evidenceJudged && now() >= rec.evidenceUntil) {
+    rec.evidenceJudged = true;
+    save();
+    void judgeEvidence({ bot, client, treasury, refreshCard }, m).catch((e) => console.error(`evidence ${address.toBase58()}:`, e));
+    return;
+  }
+
   const disputeOver = m.state === "proposed" && now() >= m.proposalTs + m.disputeWindow;
   const voteOver = m.state === "disputed" && now() >= m.voteEnd;
   if (disputeOver || voteOver || m.state === "resolved") {
@@ -84,26 +92,95 @@ async function step({ bot, client, treasury, refreshCard }: Deps, address: Publi
   }
 }
 
-/** After the close: the oracle proposes the outcome, or the creator is asked to. */
+const confident = (v: Verdict | null): v is Verdict => !!v && v.outcome !== "unknown" && v.confidence >= config.aiMinConfidence;
+
+/** After the close: the oracle proposes the outcome; if the web can't settle it, the group sends proof. */
 async function proposeOutcome(deps: Deps, m: Market) {
   const rec = db.markets[m.address.toBase58()];
-  let header = `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.`;
-  if (oracleEnabled()) {
-    const verdict = await askOracle(deps.bot, rec.chatId, m);
-    if (verdict && verdict.outcome !== "unknown" && verdict.confidence >= config.aiMinConfidence) {
-      try {
-        await oraclePropose(deps, m, verdict);
-        return;
-      } catch (e) {
-        console.error("oracle propose:", e);
-      }
+  if (!oracleEnabled()) return askCreator(deps, m, `⏰ Betting is closed on <b>“${esc(m.question)}”</b>.`);
+  const verdict = await askOracle(deps.bot, rec.chatId, m);
+  if (confident(verdict)) {
+    try {
+      return await oraclePropose(deps, m, verdict, "web");
+    } catch (e) {
+      console.error("oracle propose:", e);
     }
-    header = verdict && verdict.outcome === "unknown"
-      ? `🔮 The oracle can't settle this one${verdict.reasoning ? `: <i>${esc(verdict.reasoning)}</i>` : "."}`
-      : verdict && verdict.confidence < config.aiMinConfidence
-        ? "🔮 The oracle isn't sure enough to call this one."
-        : "🔮 The oracle is unavailable right now.";
   }
+  if (!verdict) return askCreator(deps, m, "🔮 The oracle is unavailable right now.");
+  // Private or unverifiable: ask the group for proof instead of trusting one person.
+  await startEvidence(deps, m, verdict);
+}
+
+async function startEvidence({ bot }: Deps, m: Market, verdict: Verdict) {
+  const rec = db.markets[m.address.toBase58()];
+  const why = verdict.outcome === "unknown" ? "can't find the answer online" : "isn't sure enough from what's online";
+  const msg = await bot.api.sendMessage(
+    rec.chatId,
+    [
+      `📸 <b>Proof time!</b> The oracle ${why}${verdict.reasoning ? `: <i>${esc(verdict.reasoning)}</i>` : "."}`,
+      "",
+      `“${esc(m.question)}”`,
+      `<b>Reply to this message</b> with a photo, a screenshot or a short text showing what happened. You have <b>${duration(config.evidenceWindow)}</b>, then the oracle judges the evidence.`,
+      "Fake proof? Whoever disputes and wins the vote takes the bond.",
+    ].join("\n"),
+    { parse_mode: "HTML", reply_parameters: rec.cardMessageId ? { message_id: rec.cardMessageId, allow_sending_without_reply: true } : undefined },
+  );
+  rec.evidenceMessageId = msg.message_id;
+  rec.evidenceUntil = now() + config.evidenceWindow;
+  rec.evidence = [];
+  save();
+}
+
+/** Downloads a Telegram photo as base64 for the model. */
+async function downloadPhoto(bot: Bot, fileId: string) {
+  const file = await bot.api.getFile(fileId);
+  if (!file.file_path) throw new Error("Telegram returned no file path");
+  const res = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`);
+  if (!res.ok) throw new Error(`photo download failed (${res.status})`);
+  const mimeType = file.file_path.endsWith(".png") ? "image/png" : "image/jpeg";
+  return { mimeType, data: Buffer.from(await res.arrayBuffer()).toString("base64") };
+}
+
+async function judgeEvidence(deps: Deps, m: Market) {
+  const { bot } = deps;
+  const rec = db.markets[m.address.toBase58()];
+  const evidence = rec.evidence ?? [];
+  if (evidence.length === 0) return askCreator(deps, m, `📭 Nobody sent proof for <b>“${esc(m.question)}”</b>.`);
+
+  await bot.api.sendMessage(rec.chatId, `🔮 The oracle is examining ${evidence.length} piece${evidence.length === 1 ? "" : "s"} of evidence… (this can take a minute or two)`, {
+    reply_parameters: rec.evidenceMessageId ? { message_id: rec.evidenceMessageId, allow_sending_without_reply: true } : undefined,
+  });
+  const items: EvidenceItem[] = [];
+  for (const e of evidence) {
+    let image: EvidenceItem["image"];
+    if (e.photoFileId) image = await downloadPhoto(bot, e.photoFileId).catch((err) => (console.error("photo:", err), undefined));
+    if (image || e.text) items.push({ from: e.name, text: e.text, image });
+  }
+  let verdict: Verdict | null = null;
+  try {
+    verdict = await judgeEvidenceWithAI(m.question, m.closeTs, items);
+    console.log(`evidence ${m.address.toBase58()}: ${verdict.outcome} (${verdict.confidence})`);
+  } catch (e) {
+    console.error("evidence judge:", e);
+  }
+  if (confident(verdict)) {
+    try {
+      return await oraclePropose(deps, m, verdict, "evidence");
+    } catch (e) {
+      console.error("oracle propose:", e);
+    }
+  }
+  return askCreator(
+    deps,
+    m,
+    verdict
+      ? `🔮 The evidence doesn't settle it${verdict.reasoning ? `: <i>${esc(verdict.reasoning)}</i>` : "."}`
+      : "🔮 The oracle couldn't read the evidence right now.",
+  );
+}
+
+async function askCreator(deps: Deps, m: Market, header: string) {
+  const rec = db.markets[m.address.toBase58()];
   const creator = db.users[rec.creatorUserId];
   await deps.bot.api.sendMessage(
     rec.chatId,
@@ -129,7 +206,7 @@ async function askOracle(bot: Bot, chatId: number, m: Market): Promise<Verdict |
 }
 
 /** The treasury posts the oracle's outcome on-chain, with its bond, and opens the dispute window. */
-async function oraclePropose({ bot, client, treasury, refreshCard }: Deps, m: Market, v: Verdict) {
+async function oraclePropose({ bot, client, treasury, refreshCard }: Deps, m: Market, v: Verdict, basis: "web" | "evidence") {
   const rec = db.markets[m.address.toBase58()];
   const outcome = v.outcome as Exclude<Verdict["outcome"], "unknown">;
   await client.propose(treasury, m.address, outcome);
@@ -141,7 +218,9 @@ async function oraclePropose({ bot, client, treasury, refreshCard }: Deps, m: Ma
   await bot.api.sendMessage(
     rec.chatId,
     [
-      `🔮 <b>The oracle has spoken:</b> “${esc(m.question)}” → ${OUTCOME_LABEL[outcome]}`,
+      basis === "evidence"
+        ? `🔮 <b>The oracle has judged the group's evidence:</b> “${esc(m.question)}” → ${OUTCOME_LABEL[outcome]}`
+        : `🔮 <b>The oracle has spoken:</b> “${esc(m.question)}” → ${OUTCOME_LABEL[outcome]}`,
       `<i>${esc(v.reasoning)}</i>${sources ? `\nSources: ${sources}` : ""}`,
       `Think the oracle is wrong? Any bettor can dispute within ${duration(fresh.disputeWindow)} by posting a ${sol(fresh.bond)} bond. Then the group votes, and the group has the last word.`,
     ].join("\n"),

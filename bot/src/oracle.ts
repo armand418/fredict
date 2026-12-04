@@ -4,7 +4,7 @@
 //
 // Two providers: Google's free tier (Gemma reading Google News) and Claude (paid, web search).
 import Anthropic from "@anthropic-ai/sdk";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, type Part } from "@google/genai";
 import type { Outcome } from "./chain.js";
 import { config } from "./config.js";
 import { gatherNews } from "./news.js";
@@ -42,6 +42,62 @@ Current time: ${new Date().toISOString()}`;
 
 const humanDate = (ts: number) =>
   new Date(ts * 1000).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC", timeZoneName: "short" });
+
+// ───────────── Evidence mode (private questions) ─────────────
+
+export interface EvidenceItem {
+  from: string;
+  text?: string;
+  image?: { mimeType: string; data: string }; // base64
+}
+
+/**
+ * Judges the proof a group sent for a question the web can't answer ("Was Tom late?").
+ * Proof can be faked, so the model is told to be skeptical; a wrong call can still be disputed.
+ */
+export async function judgeEvidenceWithAI(question: string, closeTs: number, items: EvidenceItem[]): Promise<Verdict> {
+  const intro = `${RULES}
+
+This is a private question that the web can't answer, so members of the group sent evidence.
+Judge ONLY from this evidence. Be skeptical: anyone could have bet and may be lying. Prefer photos and
+screenshots that show the fact (time stamps, places, people) over bare claims; when people contradict
+each other without clear proof, or the evidence doesn't show the answer, say "unknown".
+
+Market question: "${question}"
+Betting closed at: ${humanDate(closeTs)}
+
+Evidence (${items.length} items):`;
+  const outro = `Reply with ONLY this JSON:
+{"outcome": "yes" | "no" | "invalid" | "unknown", "confidence": <probability between 0 and 1 that your outcome is correct>, "reasoning": "<one or two sentences naming the evidence you relied on, e.g. 'Léa's photo shows…'>"}`;
+
+  let text: string;
+  if (config.aiProvider === "claude") {
+    claude ??= new Anthropic();
+    const content: Anthropic.ContentBlockParam[] = [{ type: "text", text: intro }];
+    items.forEach((it, i) => {
+      content.push({ type: "text", text: `[${i + 1}] from ${it.from}${it.text ? `: ${it.text}` : " (photo)"}` });
+      if (it.image) content.push({ type: "image", source: { type: "base64", media_type: it.image.mimeType as "image/jpeg" | "image/png", data: it.image.data } });
+    });
+    content.push({ type: "text", text: outro });
+    const response = await claude.messages.create({
+      model: config.aiModel || "claude-opus-5-5",
+      max_tokens: 8000,
+      output_config: { effort: "high" },
+      messages: [{ role: "user", content }],
+    });
+    if (response.stop_reason === "refusal") throw new Error("Claude declined to judge this evidence");
+    text = response.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+  } else {
+    const parts: Part[] = [{ text: intro }];
+    items.forEach((it, i) => {
+      parts.push({ text: `[${i + 1}] from ${it.from}${it.text ? `: ${it.text}` : " (photo)"}` });
+      if (it.image) parts.push({ inlineData: it.image });
+    });
+    parts.push({ text: outro });
+    text = await askGoogle(parts);
+  }
+  return toVerdict({ ...parseJson<object>(text), sources: [] });
+}
 
 export interface Review {
   /** True when the question can be settled unambiguously at the close time. */
@@ -89,11 +145,11 @@ Reply with ONLY this JSON: {"clear": true | false, "issue": "<short reason, empt
 
 let google: GoogleGenAI | null = null;
 
-async function askGoogle(prompt: string, retries = 7): Promise<string> {
+async function askGoogle(prompt: string | Part[], retries = 7): Promise<string> {
   google ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   for (let attempt = 0; ; attempt++) {
     try {
-      const r = await google.models.generateContent({ model: config.aiModel || "gemma-4-31b-it", contents: prompt });
+      const r = await google.models.generateContent({ model: config.aiModel || "gemma-4-31b-it", contents: typeof prompt === "string" ? prompt : [{ role: "user", parts: prompt }] });
       return r.text ?? "";
     } catch (e) {
       const status = (e as { status?: number }).status;

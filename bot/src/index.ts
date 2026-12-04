@@ -66,7 +66,7 @@ const HELP = [
   "Add me to a group, then:",
   "• <code>/new Will Lucas pass his semester? | 2h</code> — create a market (duration: 30m, 2h, 3d…; default 24h)",
   "• Tap the YES / NO buttons to bet devnet SOL",
-  "• When betting closes, the AI oracle 🔮 searches the web and proposes the outcome (or the creator does, for private questions); any bettor can dispute it, and then bettors vote (one person = one vote)",
+  "• When betting closes, the AI oracle 🔮 searches the news and proposes the outcome; for private questions it asks the group for proof (reply with photos or screenshots) and judges it; any bettor can dispute it, and then bettors vote (one person = one vote)",
   "• Winners are paid automatically",
   "",
   "/markets — open markets in this group",
@@ -360,6 +360,36 @@ bot.callbackQuery(/^v:(\w+):([yni])$/, (ctx) =>
     await refreshCard(market);
     return `Voted ${outcome.toUpperCase()}`;
   }));
+
+// ───────────── Evidence (replies to a "Proof time!" message) ─────────────
+
+const MAX_EVIDENCE = 12;
+const MAX_EVIDENCE_PER_USER = 3;
+
+bot.on("message", async (ctx, next) => {
+  const replyTo = ctx.message.reply_to_message?.message_id;
+  if (!replyTo) return next();
+  const rec = Object.values(db.markets).find(
+    (r) => r.chatId === ctx.chat.id && r.evidenceMessageId === replyTo && !r.evidenceJudged && (r.evidenceUntil ?? 0) > Date.now() / 1000,
+  );
+  if (!rec) return next();
+
+  const text = (ctx.message.text ?? ctx.message.caption ?? "").trim().slice(0, 500) || undefined;
+  const photoFileId = ctx.message.photo?.at(-1)?.file_id; // largest size
+  if (!text && !photoFileId) return;
+  rec.evidence ??= [];
+  if (rec.evidence.length >= MAX_EVIDENCE) {
+    await ctx.reply("The oracle already has enough evidence for this one.");
+    return;
+  }
+  if (rec.evidence.filter((e) => e.userId === ctx.from.id).length >= MAX_EVIDENCE_PER_USER) {
+    await ctx.reply(`You already sent ${MAX_EVIDENCE_PER_USER} pieces of evidence.`);
+    return;
+  }
+  rec.evidence.push({ userId: ctx.from.id, name: displayName(ctx), text, photoFileId, at: Math.floor(Date.now() / 1000) });
+  save();
+  await ctx.react("👀").catch(() => ctx.reply("📎 Evidence received."));
+});
 
 bot.catch((err) => console.error("bot error:", err.error));
 

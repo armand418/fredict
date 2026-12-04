@@ -37,6 +37,8 @@ export const config = {
   aiModel: process.env.AI_MODEL || "",
   /** Below this confidence the oracle hands the decision back to the market creator. */
   aiMinConfidence: num("AI_MIN_CONFIDENCE", 0.8),
+  /** Seconds the group has to send proof when the oracle can't find the answer online. */
+  evidenceWindow: num("EVIDENCE_WINDOW", 600),
 };
 
 export const LAMPORTS_PER_SOL = 1_000_000_000;

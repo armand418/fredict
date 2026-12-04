@@ -13,6 +13,15 @@ export interface UserRecord {
   withdrewAt?: number;
 }
 
+/** A piece of proof a group member sent for a private question. */
+export interface Evidence {
+  userId: number;
+  name: string;
+  text?: string;
+  photoFileId?: string;
+  at: number; // unix seconds
+}
+
 export interface MarketRecord {
   chatId: number;
   cardMessageId?: number;
@@ -22,6 +31,11 @@ export interface MarketRecord {
   reminded?: boolean;
   /** A clearer wording proposed by the AI, until the creator uses it or someone bets. */
   suggestion?: string;
+  /** Evidence mode: the message people reply to with proof, and until when (unix seconds). */
+  evidenceMessageId?: number;
+  evidenceUntil?: number;
+  evidence?: Evidence[];
+  evidenceJudged?: boolean;
   closedNotified?: boolean;
   proposalAnnounced?: boolean;
   disputeAnnounced?: boolean;
